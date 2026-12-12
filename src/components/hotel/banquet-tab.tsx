@@ -1030,17 +1030,17 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
                             )}
                             <Button
                               size="sm"
-                              variant="ghost"
-                              className="h-7 w-7 p-0"
+                              variant="outline"
+                              className="h-7 gap-1 px-2 text-xs"
                               onClick={() => {
                                 setEditingBill(b)
                                 setBillingBooking(null)
                                 setBillMode('edit')
                                 setBillDialogOpen(true)
                               }}
-                              title="Edit invoice (Admin PIN)"
+                              title={Number(b.gstAmount) > 0 ? 'Edit invoice (Admin PIN)' : 'Edit estimate (Admin PIN)'}
                             >
-                              <Edit className="h-3.5 w-3.5" />
+                              <Edit className="h-3 w-3" /> Edit
                             </Button>
                             <Button
                               size="sm"

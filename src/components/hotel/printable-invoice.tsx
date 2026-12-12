@@ -15,6 +15,8 @@ export interface PrintableInvoiceProps {
     billedRoomTotal: number
     roomNumber?: string | null
     roomDescription?: string | null
+    invoiceCheckIn?: string | null
+    invoiceCheckOut?: string | null
     gstPercent: number
     cgstPercent?: number
     sgstPercent?: number
@@ -104,18 +106,16 @@ export function PrintableInvoice({ bill, settings = {} }: PrintableInvoiceProps)
       {/* Meta Grid */}
       <div className="mb-4 grid grid-cols-2 gap-4 text-xs">
         <div className="space-y-1">
-          <p className="font-semibold text-slate-900 dark:text-white">
-            {isGstCopy ? 'Invoice No' : 'Estimate No'}: {bill.billNumber}
-          </p>
+          {isGstCopy && <p className="font-semibold text-slate-900 dark:text-white">Invoice No: {bill.billNumber}</p>}
           <p className="text-slate-600 dark:text-slate-400">Date: {formatDateTime(bill.createdAt)}</p>
           <p className="text-slate-600 dark:text-slate-400">
             Billing Room No: <span className="font-semibold text-slate-900 dark:text-white">{roomNo}</span> {roomDesc ? `(${roomDesc})` : ''}
           </p>
           <p className="text-slate-600 dark:text-slate-400">
-            Check-In: <span className="font-semibold text-slate-900 dark:text-white">{formatDateTime(bill.booking?.checkIn)}</span>
+            Check-In: <span className="font-semibold text-slate-900 dark:text-white">{formatDateTime(bill.invoiceCheckIn || bill.booking?.checkIn)}</span>
           </p>
           <p className="text-slate-600 dark:text-slate-400">
-            Check-Out: <span className="font-semibold text-slate-900 dark:text-white">{formatDateTime(bill.booking?.actualCheckOut || bill.booking?.checkOut)}</span>
+            Check-Out: <span className="font-semibold text-slate-900 dark:text-white">{formatDateTime(bill.invoiceCheckOut || bill.booking?.actualCheckOut || bill.booking?.checkOut)}</span>
           </p>
           <p className="text-slate-600 dark:text-slate-400">
             Nights Billed: <span className="font-semibold text-slate-900 dark:text-white">{bill.days} night(s)</span>

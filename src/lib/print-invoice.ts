@@ -49,7 +49,7 @@ export async function triggerPrintInvoice(bill: any, settings: Record<string, st
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${Number(bill.actualGst || 0) > 0 ? 'Invoice' : 'Estimate'} ${bill.billNumber} - ${hotelName}</title>
+  <title>${Number(bill.actualGst || 0) > 0 ? `Invoice ${bill.billNumber}` : 'Estimate'} - ${hotelName}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -168,11 +168,11 @@ export async function triggerPrintInvoice(bill: any, settings: Record<string, st
 
     <div class="meta-grid">
       <div class="meta-col">
-        <div class="meta-row">${isGstCopy ? 'Invoice No' : 'Estimate No'}: <span class="val">${escapeHtml(bill.billNumber)}</span></div>
+        ${isGstCopy ? `<div class="meta-row">Invoice No: <span class="val">${escapeHtml(bill.billNumber)}</span></div>` : ''}
         <div class="meta-row">Date: <span class="val">${formatDateTime(bill.createdAt)}</span></div>
         <div class="meta-row">Billing Room No: <span class="val">${escapeHtml(roomNo)} ${roomDesc ? `(${escapeHtml(roomDesc)})` : ''}</span></div>
-        <div class="meta-row">Check-In: <span class="val">${formatDateTime(bill.booking?.checkIn)}</span></div>
-        <div class="meta-row">Check-Out: <span class="val">${formatDateTime(bill.booking?.actualCheckOut || bill.booking?.checkOut)}</span></div>
+        <div class="meta-row">Check-In: <span class="val">${formatDateTime(bill.invoiceCheckIn || bill.booking?.checkIn)}</span></div>
+        <div class="meta-row">Check-Out: <span class="val">${formatDateTime(bill.invoiceCheckOut || bill.booking?.actualCheckOut || bill.booking?.checkOut)}</span></div>
         <div class="meta-row">Nights Billed: <span class="val">${bill.days} night(s)</span></div>
       </div>
       <div class="meta-col text-right">
@@ -315,6 +315,38 @@ function paymentHistoryHtml(h: BillPaymentHistory): string {
     </table>`
 }
 
+interface FoodOrderLike {
+  id: string
+  subtotal?: number
+  taxAmount?: number
+  cgstPercent?: number
+  sgstPercent?: number
+  total: number
+  items?: { id?: string; name: string; price: number; quantity: number }[]
+  notes?: string | null
+  createdAt?: string
+}
+
+/** One fooding bill for several orders: items, subtotal, CGST/SGST and total carried over from each order */
+export function combineFoodOrders(orders: FoodOrderLike[], meta: { roomId?: string; roomNumber?: string; guestName?: string; status?: string } = {}) {
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  const taxed = orders.find((o) => (o.taxAmount || 0) > 0)
+  return {
+    id: orders[0]?.id || `FOOD-ROOM-${meta.roomNumber || '0'}`,
+    subtotal: r2(orders.reduce((s, o) => s + (o.subtotal && o.subtotal > 0 ? o.subtotal : o.total - (o.taxAmount || 0)), 0)),
+    taxAmount: r2(orders.reduce((s, o) => s + (o.taxAmount || 0), 0)),
+    cgstPercent: taxed?.cgstPercent || 0,
+    sgstPercent: taxed?.sgstPercent || 0,
+    total: r2(orders.reduce((s, o) => s + o.total, 0)),
+    status: meta.status || 'PENDING',
+    items: orders.flatMap((o) => o.items || []),
+    room: meta.roomNumber ? { id: meta.roomId || '', number: meta.roomNumber } : null,
+    guest: meta.guestName ? { name: meta.guestName } : null,
+    createdAt: orders[0]?.createdAt || new Date().toISOString(),
+    notes: orders.map((o) => o.notes).filter(Boolean).join('; ') || undefined,
+  }
+}
+
 export function triggerPrintFoodBill(order: any, settings: Record<string, string> = {}) {
   if (!order) return
 
@@ -374,8 +406,11 @@ export function triggerPrintFoodBill(order: any, settings: Record<string, string
     <div class="divider"></div>
     ${Number(order.taxAmount || 0) > 0 ? `
     <div class="flex-between" style="font-size:12px;"><span>Subtotal</span><span>${formatINR(order.subtotal || (order.total - order.taxAmount))}</span></div>
-    <div class="flex-between" style="font-size:12px;"><span>CGST (${order.cgstPercent}%)</span><span>${formatINR(splitGst({ gstPercent: Number(order.cgstPercent || 0) + Number(order.sgstPercent || 0), cgstPercent: order.cgstPercent, sgstPercent: order.sgstPercent, actualGst: order.taxAmount }).cgst)}</span></div>
-    <div class="flex-between" style="font-size:12px; margin-bottom:6px;"><span>SGST (${order.sgstPercent}%)</span><span>${formatINR(splitGst({ gstPercent: Number(order.cgstPercent || 0) + Number(order.sgstPercent || 0), cgstPercent: order.cgstPercent, sgstPercent: order.sgstPercent, actualGst: order.taxAmount }).sgst)}</span></div>
+    ${(() => {
+      const g = splitGst({ gstPercent: Number(order.cgstPercent || 0) + Number(order.sgstPercent || 0), cgstPercent: order.cgstPercent, sgstPercent: order.sgstPercent, actualGst: order.taxAmount })
+      return `<div class="flex-between" style="font-size:12px;"><span>CGST (${g.cgstPercent}%)</span><span>${formatINR(g.cgst)}</span></div>
+    <div class="flex-between" style="font-size:12px; margin-bottom:6px;"><span>SGST (${g.sgstPercent}%)</span><span>${formatINR(g.sgst)}</span></div>`
+    })()}
     ` : ''}
     <div class="flex-between bold" style="font-size: 15px;">
       <span>Total Amount</span>
@@ -551,7 +586,7 @@ export function triggerPrintGuestDetails(guest: any, settings: Record<string, st
         <td class="c">${b.days || 1}</td>
         <td class="c">${b.guestCount || 1}</td>
         <td>${escapeHtml(b.status || '')}</td>
-        <td>${escapeHtml(b.bills?.[0]?.billNumber || '—')}</td>
+        <td>${b.bills?.[0] && Number(b.bills[0].actualGst || 0) > 0 ? escapeHtml(b.bills[0].billNumber) : b.bills?.[0] ? 'Estimate' : '—'}</td>
       </tr>`
     )
     .join('')

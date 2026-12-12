@@ -41,7 +41,7 @@ type StaffWithMoney = {
   salary: number
   dailyRate: number
   payType: string
-  payments: { type: string; amount: number; gross: number; recovered: number; deduction: number; period: string | null }[]
+  payments: { type: string; amount: number; gross: number; recovered: number; deduction: number; period: string | null; days?: number | null }[]
   workDays: { units: number; paymentId: string | null }[]
 }
 
@@ -76,7 +76,12 @@ export function staffSummary(s: StaffWithMoney) {
     unpaidAmount: s.payType === 'DAILY' ? r2(unpaidDays * s.dailyRate) : 0,
     currentPeriod: period,
     thisMonthPaid,
-    thisMonthDue: s.payType === 'MONTHLY' ? r2(Math.max(0, s.salary - thisMonthPaid)) : 0,
+    // A month settled by days worked owes nothing more
+    thisMonthSettledByDays: s.payments.some((p) => p.type === 'SALARY' && p.period === period && (p.days || 0) > 0),
+    thisMonthDue:
+      s.payType === 'MONTHLY' && !s.payments.some((p) => p.type === 'SALARY' && p.period === period && (p.days || 0) > 0)
+        ? r2(Math.max(0, s.salary - thisMonthPaid))
+        : 0,
   }
 }
 
@@ -225,14 +230,30 @@ export async function recordStaffPayment(data: Record<string, unknown>) {
         period = `${days} day${days === 1 ? '' : 's'} (${sorted[0]} to ${sorted[sorted.length - 1]})`
       } else {
         period = /^\d{4}-\d{2}$/.test(String(data.period)) ? String(data.period) : currentPeriod(date)
-        const alreadyEarned = staff.payments
-          .filter((p) => p.type === 'SALARY' && p.period === period)
-          .reduce((t, p) => t + (p.gross || p.amount), 0)
+        const periodPays = staff.payments.filter((p) => p.type === 'SALARY' && p.period === period)
+        // A month paid by days worked is settled: the days not worked are not owed
+        if (periodPays.some((p) => (p.days || 0) > 0)) {
+          throw new StaffError(`${periodLabel(period)} salary was already settled by days worked`)
+        }
+        const alreadyEarned = periodPays.reduce((t, p) => t + (p.gross || p.amount), 0)
         const remaining = r2(Math.max(0, staff.salary - alreadyEarned))
-        gross = data.gross !== undefined && data.gross !== '' ? r2(num(data.gross)) : remaining
-        if (gross <= 0) throw new StaffError(`Salary for ${periodLabel(period)} is already fully paid`)
-        if (gross > remaining + 0.01) {
-          throw new StaffError(`Only ${formatRs(remaining)} of the ${periodLabel(period)} salary is left to pay`)
+        if (data.daysWorked !== undefined && data.daysWorked !== '' && data.daysWorked !== null) {
+          // Pay by days worked: monthly salary ÷ days in month × days worked (e.g. ₹6000 ÷ 30 × 20 = ₹4000)
+          const monthDays = Math.round(num(data.monthDays) || 30)
+          if (monthDays < 28 || monthDays > 31) throw new StaffError('Days in month must be 28 to 31')
+          days = r2(num(data.daysWorked))
+          if (days <= 0 || days > monthDays || Math.round(days * 2) !== days * 2) {
+            throw new StaffError(`Days worked must be between 0.5 and ${monthDays} (half days allowed)`)
+          }
+          const earned = r2((staff.salary / monthDays) * days)
+          gross = r2(earned - alreadyEarned)
+          if (gross <= 0) throw new StaffError(`${formatRs(alreadyEarned)} already paid for ${periodLabel(period)} covers ${days} days`)
+        } else {
+          gross = data.gross !== undefined && data.gross !== '' ? r2(num(data.gross)) : remaining
+          if (gross <= 0) throw new StaffError(`Salary for ${periodLabel(period)} is already fully paid`)
+          if (gross > remaining + 0.01) {
+            throw new StaffError(`Only ${formatRs(remaining)} of the ${periodLabel(period)} salary is left to pay`)
+          }
         }
       }
       recovered = r2(Math.max(0, num(data.recovered)))
@@ -260,7 +281,7 @@ export async function recordStaffPayment(data: Record<string, unknown>) {
     if (type !== 'DEDUCTION' && amount > 0) {
       const label =
         type === 'SALARY'
-          ? `Salary ${staff.payType === 'DAILY' ? period : periodLabel(period)} - ${staff.name}${recovered > 0 ? ` (earned ₹${gross}, advance recovered ₹${recovered}${deduction > 0 ? `, deduction ₹${deduction}` : ''})` : deduction > 0 ? ` (earned ₹${gross}, deduction ₹${deduction})` : ''}`
+          ? `Salary ${staff.payType === 'DAILY' ? period : `${periodLabel(period)}${days > 0 ? ` (${days} days worked)` : ''}`} - ${staff.name}${recovered > 0 ? ` (earned ₹${gross}, advance recovered ₹${recovered}${deduction > 0 ? `, deduction ₹${deduction}` : ''})` : deduction > 0 ? ` (earned ₹${gross}, deduction ₹${deduction})` : ''}`
           : type === 'ADVANCE'
             ? `Salary advance - ${staff.name}`
             : type === 'ADVANCE_RETURN'

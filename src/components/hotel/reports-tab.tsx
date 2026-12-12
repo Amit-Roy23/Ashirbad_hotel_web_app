@@ -116,7 +116,7 @@ interface ReportData {
     bookingsCount: number
     inHouseGuests: number
   }
-  collections: { cash: number; upi: number; card: number; bills: number; directFood: number; advances: number; total: number }
+  collections: Omit<DayCollection, 'date'>
   collectionsDaily: DayCollection[]
   revenue: {
     actualRoomRevenue: number
@@ -209,6 +209,10 @@ interface DayCollection {
   bills: number
   directFood: number
   advances: number
+  bank?: number
+  banquet?: number
+  extra?: number
+  otherIncome?: number
   total: number
 }
 
@@ -368,7 +372,7 @@ export function ReportsTab({ refreshKey }: TabProps) {
                   icon={Banknote}
                   label="Collections"
                   value={formatINR(data.collections.total)}
-                  sub={`Cash ${formatINR(data.collections.cash)} · UPI ${formatINR(data.collections.upi)} · Card ${formatINR(data.collections.card)}`}
+                  sub={`Cash ${formatINR(data.collections.cash)} · UPI ${formatINR(data.collections.upi)} · Card ${formatINR(data.collections.card)}${data.collections.bank ? ` · Bank ${formatINR(data.collections.bank)}` : ''}`}
                 />
                 <StatCard
                   icon={FileText}
@@ -523,18 +527,8 @@ export function ReportsTab({ refreshKey }: TabProps) {
               {(() => {
                 const daily = data.collectionsDaily || []
                 const day = collectionDay ? daily.find((d) => d.date === collectionDay) : null
-                const zero = { cash: 0, upi: 0, card: 0, bills: 0, directFood: 0, advances: 0, total: 0 }
-                const c = collectionDay
-                  ? day || zero
-                  : {
-                      cash: data.collections.cash,
-                      upi: data.collections.upi,
-                      card: data.collections.card,
-                      bills: data.collections.bills,
-                      directFood: data.collections.directFood,
-                      advances: data.collections.advances,
-                      total: data.collections.total,
-                    }
+                const zero: Omit<DayCollection, 'date'> = { cash: 0, upi: 0, card: 0, bank: 0, bills: 0, directFood: 0, advances: 0, banquet: 0, extra: 0, otherIncome: 0, total: 0 }
+                const c: Omit<DayCollection, 'date'> = collectionDay ? day || zero : data.collections
                 return (
                   <>
                     <div className="flex flex-wrap items-end gap-2">
@@ -560,7 +554,7 @@ export function ReportsTab({ refreshKey }: TabProps) {
                         {collectionDay ? `Showing ${formatDate(collectionDay)}` : `Showing ${formatDate(from)} – ${formatDate(to)}`}
                       </p>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                       <Card>
                         <CardContent className="p-4 text-center">
                           <p className="text-xs text-muted-foreground">Cash</p>
@@ -579,24 +573,43 @@ export function ReportsTab({ refreshKey }: TabProps) {
                           <p className="text-lg font-bold">{formatINR(c.card)}</p>
                         </CardContent>
                       </Card>
+                      <Card>
+                        <CardContent className="p-4 text-center">
+                          <p className="text-xs text-muted-foreground">Bank</p>
+                          <p className="text-lg font-bold">{formatINR(c.bank || 0)}</p>
+                        </CardContent>
+                      </Card>
                     </div>
                     <div className="space-y-1 rounded-lg bg-muted p-3 text-sm">
                       <div className="flex justify-between">
-                        <span className="text-muted-foreground">Bill collections (room + food)</span>
+                        <span className="text-muted-foreground">Room bill collections (incl. dues collected)</span>
                         <span className="font-medium">{formatINR(c.bills)}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-muted-foreground">Direct restaurant (paid at counter)</span>
+                        <span className="text-muted-foreground">Restaurant / food paid</span>
                         <span className="font-medium">{formatINR(c.directFood)}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-muted-foreground">Guest advances</span>
+                        <span className="text-muted-foreground">Guest advances &amp; part payments</span>
                         <span className="font-medium">{formatINR(c.advances)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Banquet advances &amp; payments</span>
+                        <span className="font-medium">{formatINR(c.banquet || 0)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Extra bills</span>
+                        <span className="font-medium">{formatINR(c.extra || 0)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Other income</span>
+                        <span className="font-medium">{formatINR(c.otherIncome || 0)}</span>
                       </div>
                       <div className="flex justify-between border-t pt-1 font-bold">
                         <span>Total</span>
                         <span>{formatINR(c.total)}</span>
                       </div>
+                      <p className="pt-1 text-[11px] text-muted-foreground">Same as Money In on the Accounts (Day Book) page for these dates.</p>
                     </div>
 
                     <div className="max-h-96 overflow-y-auto rounded-lg border">
@@ -609,13 +622,14 @@ export function ReportsTab({ refreshKey }: TabProps) {
                             <TableHead className="text-right">Card</TableHead>
                             <TableHead className="text-right">Restaurant</TableHead>
                             <TableHead className="text-right">Advances</TableHead>
+                            <TableHead className="text-right">Banquet</TableHead>
                             <TableHead className="text-right">Total</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
                           {daily.length === 0 && (
                             <TableRow>
-                              <TableCell colSpan={7} className="py-6 text-center text-sm text-muted-foreground">
+                              <TableCell colSpan={8} className="py-6 text-center text-sm text-muted-foreground">
                                 No collections in this range.
                               </TableCell>
                             </TableRow>
@@ -632,6 +646,7 @@ export function ReportsTab({ refreshKey }: TabProps) {
                               <TableCell className="text-right text-xs">{formatINR(d.card)}</TableCell>
                               <TableCell className="text-right text-xs">{formatINR(d.directFood)}</TableCell>
                               <TableCell className="text-right text-xs">{formatINR(d.advances)}</TableCell>
+                              <TableCell className="text-right text-xs">{formatINR(d.banquet || 0)}</TableCell>
                               <TableCell className="text-right text-xs font-bold">{formatINR(d.total)}</TableCell>
                             </TableRow>
                           ))}

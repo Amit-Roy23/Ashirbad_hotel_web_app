@@ -22,6 +22,7 @@ import { StayDetails, type StayBooking } from './stay-details'
 import { RoomStatusBadge } from './status-badge'
 import { api, apiAs, formatINR, formatDate, formatDateTime, getRoomOperationalState } from '@/lib/hotel-utils'
 import { nextAutoExtensionAt } from '@/lib/stay'
+import { welcomeFromBooking } from '@/lib/welcome'
 import { getCachedUser } from './user-context'
 import { runWithAdminPin } from '@/lib/admin-pin'
 import { toast } from '@/hooks/use-toast'
@@ -289,7 +290,7 @@ export function Dashboard({ refreshKey, onDataChanged, onNavigate }: DashboardPr
           onClick={() => {
             const vacantRoom = rooms.find((r) => {
               const op = getRoomOperationalState(r)
-              return (op.displayStatus === 'VACANT' || op.displayStatus === 'VACANT_WITH_FUTURE') && r.housekeeping !== 'DIRTY'
+              return (op.displayStatus === 'VACANT' || op.displayStatus === 'VACANT_WITH_FUTURE') && !op.todayBooking && r.housekeeping !== 'DIRTY'
             })
             if (vacantRoom) setCheckinRoom(vacantRoom)
           }}
@@ -787,11 +788,11 @@ export function Dashboard({ refreshKey, onDataChanged, onNavigate }: DashboardPr
                   )}
 
                   {/* Advance Reservation Room details (DUE TODAY) */}
-                  {opState.displayStatus === 'BOOKED' && opState.todayBooking && (
+                  {!opState.activeBooking && opState.todayBooking && (
                     <div className="space-y-3">
                       <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/40">
                         <div className="flex items-center justify-between border-b border-amber-200/60 pb-1.5 dark:border-amber-800/60">
-                          <span className="font-bold text-amber-900 dark:text-amber-200">Advance Reservation (Due Today)</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-200">{opState.isNoShow ? `Booked guest not arrived (since ${formatDate(opState.todayBooking.checkIn)})` : 'Advance Reservation (Due Today)'}</span>
                           <span className="text-[11px] font-semibold rounded bg-amber-200/70 px-1.5 py-0.5 text-amber-900 dark:bg-amber-900 dark:text-amber-200">
                             Booked
                           </span>
@@ -856,6 +857,7 @@ export function Dashboard({ refreshKey, onDataChanged, onNavigate }: DashboardPr
                               await load()
                               onDataChanged()
                               setViewRoom(null)
+                              welcomeFromBooking(res, currentRoom.number)
                               toast({
                                 variant: 'success',
                                 title: 'Check-In Completed',

@@ -593,8 +593,27 @@ function SalaryDialog({ staff, onClose, onSaved }: { staff: Staff; onClose: () =
   const unpaid = staff.workDays.filter((w) => !w.paymentId && (!upTo || w.date <= upTo))
   const dayUnits = Math.round(unpaid.reduce((t, w) => t + w.units, 0) * 100) / 100
   const [grossInput, setGrossInput] = useState('')
-  const gross = isDaily ? Math.round(dayUnits * staff.dailyRate * 100) / 100 : grossInput === '' ? remaining : parseFloat(grossInput) || 0
-  const [recovered, setRecovered] = useState(String(Math.min(sm.advanceOutstanding, isDaily ? sm.unpaidAmount : remaining)))
+  // Monthly staff can also be paid for the days actually worked: salary ÷ days in month × days worked
+  const [byDays, setByDays] = useState(false)
+  const [daysWorked, setDaysWorked] = useState('')
+  const [monthDays, setMonthDays] = useState('30')
+  const settledByDays = staff.payments.some((p) => p.type === 'SALARY' && p.period === period && (p.days || 0) > 0)
+  const md = parseInt(monthDays) || 30
+  const dw = parseFloat(daysWorked) || 0
+  const perDay = Math.round((staff.salary / md) * 100) / 100
+  const earnedByDays = Math.round((staff.salary / md) * dw * 100) / 100
+  const gross = isDaily
+    ? Math.round(dayUnits * staff.dailyRate * 100) / 100
+    : settledByDays
+      ? 0
+      : byDays
+        ? Math.max(0, Math.round((earnedByDays - paidForPeriod) * 100) / 100)
+        : grossInput === ''
+          ? remaining
+          : parseFloat(grossInput) || 0
+  const [recoveredInput, setRecovered] = useState<string | null>(null)
+  // Advance recovery follows the salary until it is typed in by hand
+  const recovered = recoveredInput ?? String(Math.min(sm.advanceOutstanding, gross))
   const [deduction, setDeduction] = useState('')
   const [method, setMethod] = useState('CASH')
   const [notes, setNotes] = useState('')
@@ -605,6 +624,7 @@ function SalaryDialog({ staff, onClose, onSaved }: { staff: Staff; onClose: () =
   const net = Math.round((gross - rec - ded) * 100) / 100
 
   async function pay() {
+    if (!isDaily && byDays && (dw <= 0 || dw > md || Math.round(dw * 2) !== dw * 2)) return setError(`Days worked must be between 0.5 and ${md}`)
     if (gross <= 0) return setError(isDaily ? 'No unpaid days to pay' : `Salary for ${periodLabel(period)} is already paid`)
     if (rec > sm.advanceOutstanding + 0.01) return setError(`Only ${formatINR(sm.advanceOutstanding)} advance is outstanding`)
     if (net < 0) return setError('Recovery and deductions cannot be more than the salary')
@@ -618,7 +638,9 @@ function SalaryDialog({ staff, onClose, onSaved }: { staff: Staff; onClose: () =
           type: 'SALARY',
           period: isDaily ? undefined : period,
           upTo: isDaily && upTo ? upTo : undefined,
-          gross: isDaily ? undefined : gross,
+          gross: isDaily || byDays ? undefined : gross,
+          daysWorked: !isDaily && byDays ? dw : undefined,
+          monthDays: !isDaily && byDays ? md : undefined,
           recovered: rec,
           deduction: ded,
           method,
@@ -659,14 +681,63 @@ function SalaryDialog({ staff, onClose, onSaved }: { staff: Staff; onClose: () =
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+              {[
+                [false, 'Full month'],
+                [true, 'By days worked'],
+              ].map(([v, l]) => (
+                <button
+                  key={String(v)}
+                  type="button"
+                  onClick={() => setByDays(v as boolean)}
+                  className={`rounded-md px-2 py-1.5 text-xs font-medium ${byDays === v ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+                >
+                  {l as string}
+                </button>
+              ))}
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="sal-month">Salary month</Label>
               <Input id="sal-month" type="month" value={period} onChange={(e) => setPeriod(e.target.value)} />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="sal-gross">Salary earned (₹)</Label>
-              <Input id="sal-gross" type="number" min="0" value={grossInput === '' ? String(remaining) : grossInput} onChange={(e) => setGrossInput(e.target.value)} />
-            </div>
+            {byDays ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="sal-days">Days worked</Label>
+                <Input id="sal-days" type="number" min="0" step="0.5" value={daysWorked} onChange={(e) => setDaysWorked(e.target.value)} placeholder="e.g. 20" />
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label htmlFor="sal-gross">Salary earned (₹)</Label>
+                <Input id="sal-gross" type="number" min="0" value={grossInput === '' ? String(remaining) : grossInput} onChange={(e) => setGrossInput(e.target.value)} />
+              </div>
+            )}
+            {byDays && (
+              <>
+                <div className="space-y-1.5">
+                  <Label>Days in month</Label>
+                  <Select value={monthDays} onValueChange={setMonthDays}>
+                    <SelectTrigger className="w-full" aria-label="Days in month">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {['28', '29', '30', '31'].map((d) => (
+                        <SelectItem key={d} value={d}>
+                          {d} days
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Per day</Label>
+                  <div className="flex h-9 items-center rounded-md bg-muted px-3 text-sm font-semibold">{formatINR(perDay)}</div>
+                </div>
+                <p className="col-span-2 text-xs text-muted-foreground">
+                  {formatINR(staff.salary)} ÷ {md} × {dw || 0} days = <b>{formatINR(earnedByDays)}</b>. The month is then settled; the days not worked are not owed.
+                </p>
+              </>
+            )}
+            {settledByDays && <p className="col-span-2 text-xs text-amber-700 dark:text-amber-400">{periodLabel(period)} was already settled by days worked.</p>}
             {paidForPeriod > 0 && (
               <p className="col-span-2 text-xs text-muted-foreground">
                 Already paid for {periodLabel(period)}: {formatINR(paidForPeriod)} · left {formatINR(remaining)}
@@ -686,7 +757,7 @@ function SalaryDialog({ staff, onClose, onSaved }: { staff: Staff; onClose: () =
           </div>
         </div>
         <div className="space-y-1 rounded-lg border bg-muted/40 p-3 text-sm">
-          {line(isDaily ? `Earned (${dayUnits} days)` : `Salary ${periodLabel(period)}`, formatINR(gross))}
+          {line(isDaily ? `Earned (${dayUnits} days)` : byDays ? `Earned ${periodLabel(period)} (${dw} days${paidForPeriod > 0 ? `, less ${formatINR(paidForPeriod)} paid` : ''})` : `Salary ${periodLabel(period)}`, formatINR(gross))}
           {rec > 0 && line('− Advance recovered', formatINR(rec), 'text-orange-700 dark:text-orange-400')}
           {ded > 0 && line('− Deduction', formatINR(ded), 'text-red-600')}
           {line('Pay now', formatINR(Math.max(0, net)), 'border-t pt-1 text-base font-bold')}

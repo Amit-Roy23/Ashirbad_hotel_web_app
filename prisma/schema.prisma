@@ -104,6 +104,9 @@ model Bill {
   actualRoomTotal Float    // internal: actual rate x days
   billedRoomTotal Float    // printed on bill (can be custom corporate rate)
   roomNumber      String?  // text printed on the invoice as room number (defaults to booking.room.number if null)
+  // Check-in / check-out time printed on a custom invoice (null = the real stay times)
+  invoiceCheckIn  DateTime?
+  invoiceCheckOut DateTime?
   roomDescription String?  // text printed on the invoice as room description (defaults to room.type if null)
   gstPercent      Float    @default(0) // combined rate = cgstPercent + sgstPercent
   cgstPercent     Float    @default(0) // 0 | 2.5
@@ -132,6 +135,7 @@ model Bill {
   notes           String?
   booking         Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   payments        BillPayment[]
+  splits          BillSplit[]
   createdAt       DateTime @default(now())
   updatedAt       DateTime @default(now()) @updatedAt
 
@@ -147,6 +151,7 @@ model MenuItem {
   name       String
   category   String      @default("Main Course")
   price      Float
+  halfPrice  Float? // price of a half plate; null = sold as full plate only
   available  Boolean     @default(true)
   orderItems OrderItem[]
   createdAt  DateTime    @default(now())
@@ -484,4 +489,112 @@ model StaffWorkDay {
 
   @@unique([staffId, date])
   @@index([staffId])
+}
+
+// A bill not tied to a checkout: laundry, damage, extra bed, a walk-in service, etc.
+model ExtraBill {
+  id           String   @id @default(cuid())
+  billNumber   String   @unique // GST bills share the invoice series; non-GST bills get an internal EST number that is never printed
+  withGst      Boolean  @default(false)
+  customerName String
+  phone        String?
+  address      String?
+  company      String?
+  gstin        String?
+  roomNumber   String?
+  bookingId    String?
+  items        String   // JSON [{ description, qty, rate, amount }]
+  subtotal     Float
+  discount     Float    @default(0)
+  cgstPercent  Float    @default(0)
+  sgstPercent  Float    @default(0)
+  gstAmount    Float    @default(0)
+  grandTotal   Float
+  paid         Float    @default(0)
+  status       String   @default("ACTIVE") // ACTIVE | CANCELLED
+  notes        String?
+  createdBy    String?
+  cancelledBy  String?
+  cancelReason String?
+  payments     ExtraBillPayment[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @default(now()) @updatedAt
+
+  @@index([createdAt])
+  @@index([status])
+}
+
+// Money received (or refunded, negative) on an extra bill, on the day it happened
+model ExtraBillPayment {
+  id          String    @id @default(cuid())
+  extraBillId String
+  date        DateTime  @default(now())
+  kind        String    // PAYMENT | REFUND
+  method      String    // CASH | UPI | CARD | BANK
+  amount      Float
+  note        String?
+  createdBy   String?
+  createdAt   DateTime  @default(now())
+  extraBill   ExtraBill @relation(fields: [extraBillId], references: [id], onDelete: Cascade)
+
+  @@index([extraBillId])
+  @@index([date])
+}
+
+// A room bill divided into separate invoices for guests sharing the room. The parent bill keeps the payments.
+model BillSplit {
+  id          String   @id @default(cuid())
+  billId      String
+  part        Int
+  billNumber  String   @unique
+  name        String
+  phone       String?
+  address     String?
+  company     String?
+  gstin       String?
+  description String
+  taxable     Float
+  cgstPercent Float    @default(0)
+  sgstPercent Float    @default(0)
+  gstAmount   Float    @default(0)
+  total       Float
+  createdBy   String?
+  createdAt   DateTime @default(now())
+  bill        Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@index([billId])
+}
+
+// Shift change: the person handing over counts the cash; the next person starts from that count
+model CashHandover {
+  id           String   @id @default(cuid())
+  fromUser     String
+  toUser       String
+  periodStart  DateTime
+  periodEnd    DateTime @default(now())
+  openingCash  Float
+  cashIn       Float
+  cashOut      Float
+  expectedCash Float
+  countedCash  Float
+  difference   Float
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// ID proof photos taken at check-in (optional)
+model GuestDocument {
+  id        String   @id @default(cuid())
+  bookingId String?
+  guestId   String?
+  label     String   @default("ID") // ID front, ID back, ...
+  mime      String   @default("image/jpeg")
+  data      String   // base64 data URL, compressed in the browser
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@index([bookingId])
+  @@index([guestId])
 }

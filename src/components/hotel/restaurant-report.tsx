@@ -73,6 +73,27 @@ export function RestaurantReportPanel({ refreshKey = 0 }: { refreshKey?: number 
     printTableReport('Restaurant Report', ['Item', 'Count / Detail', 'Amount'], rows, period)
   }
 
+  const gstHeaders = ['Date', 'Bill', 'Customer', 'Taxable', 'CGST %', 'CGST', 'SGST %', 'SGST', 'Total']
+  const gstTableRows = () =>
+    (report?.gstReport.rows || []).map((r) => [formatDate(r.date), r.ref, r.party, r.taxable, r.cgstPercent, r.cgst, r.sgstPercent, r.sgst, r.total])
+  function printGst() {
+    if (!report) return
+    const g = report.gstReport
+    printTableReport(
+      'Restaurant GST Report',
+      gstHeaders,
+      [
+        ...gstTableRows().map((r) => r.map((v, i) => ([3, 5, 7, 8].includes(i) ? formatINR(Number(v)) : String(v)))),
+        ['Total', '', '', formatINR(g.taxable), '', formatINR(g.cgst), '', formatINR(g.sgst), formatINR(g.total)],
+      ],
+      period
+    )
+  }
+  function exportGst() {
+    if (!report) return
+    exportCSV(`restaurant-gst-${from}-to-${to}`, gstHeaders, gstTableRows())
+  }
+
   function exportDaily() {
     if (!report) return
     exportCSV(
@@ -161,6 +182,70 @@ export function RestaurantReportPanel({ refreshKey = 0 }: { refreshKey?: number 
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-sm font-bold">GST Report (food bills)</p>
+              <p className="text-xs text-muted-foreground">
+                {report.gstReport.count} GST bill(s) · Taxable {formatINR(report.gstReport.taxable)} · CGST {formatINR(report.gstReport.cgst)} · SGST {formatINR(report.gstReport.sgst)}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" className="gap-1" disabled={report.gstReport.count === 0} onClick={printGst}>
+                <Printer className="h-4 w-4" /> Print
+              </Button>
+              <Button size="sm" variant="outline" className="gap-1" disabled={report.gstReport.count === 0} onClick={exportGst}>
+                <Download className="h-4 w-4" /> CSV
+              </Button>
+            </div>
+          </div>
+          {report.gstReport.count === 0 ? (
+            <p className="text-xs text-muted-foreground">No food bill with GST in this period.</p>
+          ) : (
+            <div className="max-h-80 overflow-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Bill</TableHead>
+                    <TableHead>Customer</TableHead>
+                    <TableHead className="text-right">Taxable</TableHead>
+                    <TableHead className="text-right">CGST</TableHead>
+                    <TableHead className="text-right">SGST</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {report.gstReport.rows.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="whitespace-nowrap text-xs">{formatDate(r.date)}</TableCell>
+                      <TableCell className="text-xs font-medium">{r.ref}</TableCell>
+                      <TableCell className="text-xs">{r.party}</TableCell>
+                      <TableCell className="text-right text-xs">{formatINR(r.taxable)}</TableCell>
+                      <TableCell className="text-right text-xs">
+                        {formatINR(r.cgst)} <span className="text-muted-foreground">({r.cgstPercent}%)</span>
+                      </TableCell>
+                      <TableCell className="text-right text-xs">
+                        {formatINR(r.sgst)} <span className="text-muted-foreground">({r.sgstPercent}%)</span>
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-semibold">{formatINR(r.total)}</TableCell>
+                    </TableRow>
+                  ))}
+                  <TableRow className="font-bold">
+                    <TableCell colSpan={3} className="text-xs">Total</TableCell>
+                    <TableCell className="text-right text-xs">{formatINR(report.gstReport.taxable)}</TableCell>
+                    <TableCell className="text-right text-xs">{formatINR(report.gstReport.cgst)}</TableCell>
+                    <TableCell className="text-right text-xs">{formatINR(report.gstReport.sgst)}</TableCell>
+                    <TableCell className="text-right text-xs">{formatINR(report.gstReport.total)}</TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="space-y-3 p-4">

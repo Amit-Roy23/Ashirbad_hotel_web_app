@@ -20,6 +20,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { IdScanPicker, uploadIdImages, type IdImage } from './id-scan'
+import { showWelcome } from '@/lib/welcome'
 import { api, apiAs, addDays, formatINR, todayStr, sanitizePhone, formatDate, formatDateTime, toDateStr, doDateRangesOverlap, getRoomOperationalState, GovIdType, GOV_ID_TYPES, validateGovId, parseGovId } from '@/lib/hotel-utils'
 import { calcNights, maxGuestsFor } from '@/lib/stay'
 import { getCachedUser } from './user-context'
@@ -102,6 +104,7 @@ export function BookingDialog({
   initialCheckInDate,
 }: BookingDialogProps) {
   const [bookingMode, setBookingMode] = useState<'BOOKING' | 'CHECKIN'>(initialMode)
+  const [idImages, setIdImages] = useState<IdImage[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
   const [selectedRoom, setSelectedRoom] = useState<string>('')
   const [checkInDate, setCheckInDate] = useState(initialCheckInDate || todayStr())
@@ -162,8 +165,9 @@ export function BookingDialog({
       if (bookingMode === 'CHECKIN') {
         if (r.housekeeping === 'DIRTY') return false
         // A walk-in needs the room now: skip rooms with a guest in-house or an arrival due today
-        const st = getRoomOperationalState(r).displayStatus
-        if (st === 'OCCUPIED' || st === 'BOOKED') return false
+        const op = getRoomOperationalState(r)
+        // (a booking from an earlier date whose guest never arrived still needs check-in or cancelling first)
+        if (op.displayStatus === 'OCCUPIED' || op.displayStatus === 'BOOKED' || op.todayBooking) return false
       }
       return true
     })
@@ -382,8 +386,31 @@ export function BookingDialog({
         }),
       }))
       if (created === null) return
+      const saved = created as { id?: string; guestId?: string; checkOut?: string; guest?: { id?: string }; room?: { number?: string } }
+      let photos = 0
+      if (saved?.id && idImages.length > 0) {
+        try {
+          await uploadIdImages(saved.id, saved.guestId || saved.guest?.id, idImages)
+          photos = idImages.length
+        } catch (e) {
+          toast({ variant: 'destructive', title: 'ID photo not saved', description: e instanceof Error ? e.message : 'Scan it again from the welcome screen' })
+        }
+      }
+      setIdImages([])
       onSuccess()
       onOpenChange(false)
+      if (!isAdvance && saved?.id) {
+        showWelcome({
+          bookingId: saved.id,
+          guestId: saved.guestId || saved.guest?.id,
+          guestName: name.trim(),
+          phone: cleanPhone,
+          roomNumber: String(saved.room?.number || room?.number || ''),
+          checkOut: saved.checkOut || checkOut,
+          guestCount: count,
+          idPhotos: photos,
+        })
+      }
       if (isAdvance) {
         toast({
           variant: 'success',
@@ -771,6 +798,10 @@ export function BookingDialog({
                   required
                 />
               </div>
+            </div>
+
+            <div className="pt-1">
+              <IdScanPicker images={idImages} onChange={setIdImages} />
             </div>
 
             {/* Real-time validation message */}

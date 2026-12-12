@@ -29,7 +29,7 @@ export function triggerPrintBanquetInvoice(bill: BanquetBill | any, settings: Re
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Banquet Invoice ${bill.billNumber} - ${hotelName}</title>
+  <title>${isGstCopy ? `Banquet Invoice ${bill.billNumber}` : 'Banquet Estimate'} - ${hotelName}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -190,7 +190,7 @@ export function triggerPrintBanquetInvoice(bill: BanquetBill | any, settings: Re
       </div>
       <div class="invoice-title">
         <div class="invoice-badge">${isGstCopy ? 'BANQUET TAX INVOICE (GST COPY)' : 'BANQUET ESTIMATE'}</div>
-        <div style="font-size: 14px; font-weight: 800; color: #111827;">${bill.billNumber}</div>
+        ${isGstCopy ? `<div style="font-size: 14px; font-weight: 800; color: #111827;">${bill.billNumber}</div>` : ''}
         <div style="font-size: 11px; color: #6b7280;">Date: ${formatDateTime(bill.createdAt || bill.eventDate)}</div>
       </div>
     </div>

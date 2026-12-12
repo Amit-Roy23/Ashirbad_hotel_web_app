@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { istDateStr } from '@/lib/stay'
-import { computeGst, isValidHalfRate } from '@/lib/gst'
+import { computeGst, gstPairError } from '@/lib/gst'
 import { BanquetBooking, BanquetBill, BanquetHall, BanquetStats } from '@/types/banquet'
 import { MAX_BANQUET_DAYS, addDaysStr, isValidTime, slotLabel, slotTimes, toMinutes, windowsOverlap } from '@/lib/banquet-time'
 import crypto from 'crypto'
@@ -989,18 +989,18 @@ export async function createBanquetBill(
   const discount = !sectionOn ? 0 : data.discount !== undefined ? Number(data.discount) : Number(booking.discount)
 
   const taxableAmount = Math.max(0, hallRent + foodCharges + decorCharges + soundAvCharges + extraCharges - discount)
-  // GST as CGST + SGST, each 0% or 2.5% (legacy combined gstPercent 0/5 is split in halves)
+  // GST as two equal halves, CGST + SGST (a combined gstPercent is split in halves)
   let cgstPercent = 2.5
   let sgstPercent = 2.5
   if (data.cgstPercent !== undefined || data.sgstPercent !== undefined) {
-    if (!isValidHalfRate(data.cgstPercent ?? 0) || !isValidHalfRate(data.sgstPercent ?? 0)) {
-      throw new BanquetError('CGST and SGST can each only be 0% or 2.5%')
-    }
+    const gstErr = gstPairError(data.cgstPercent ?? 0, data.sgstPercent ?? 0)
+    if (gstErr) throw new BanquetError(gstErr)
     cgstPercent = Number(data.cgstPercent ?? 0)
     sgstPercent = Number(data.sgstPercent ?? 0)
   } else if (data.gstPercent !== undefined) {
-    if (Number(data.gstPercent) === 0) cgstPercent = sgstPercent = 0
-    else if (Number(data.gstPercent) !== 5) throw new BanquetError('GST is CGST 2.5% + SGST 2.5% (or 0%)')
+    const half = Math.round((Number(data.gstPercent) / 2) * 100) / 100
+    if (gstPairError(half, half)) throw new BanquetError('Enter a GST rate from 0% to 40%')
+    cgstPercent = sgstPercent = half
   }
   const gstPercent = cgstPercent + sgstPercent
   const gstAmount = computeGst(taxableAmount, cgstPercent, sgstPercent).total
@@ -1434,7 +1434,8 @@ export async function updateBanquetBill(
   const discount = v('discount', bill.discount)
   const cgstPercent = data.cgstPercent !== undefined ? Number(data.cgstPercent) : Number(bill.cgstPercent)
   const sgstPercent = data.sgstPercent !== undefined ? Number(data.sgstPercent) : Number(bill.sgstPercent)
-  if (!isValidHalfRate(cgstPercent) || !isValidHalfRate(sgstPercent)) throw new BanquetError('CGST and SGST can each only be 0% or 2.5%')
+  const gstErr = gstPairError(cgstPercent, sgstPercent)
+  if (gstErr) throw new BanquetError(gstErr)
   const taxableAmount = Math.max(0, hallRent + foodCharges + decorCharges + soundAvCharges + extraCharges - discount)
   const gstAmount = computeGst(taxableAmount, cgstPercent, sgstPercent).total
   const grandTotal = Math.round((taxableAmount + gstAmount) * 100) / 100

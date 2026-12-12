@@ -23,6 +23,7 @@ export type DayBookSource =
   | 'RESTAURANT'
   | 'BANQUET_ADVANCE'
   | 'BANQUET_PAYMENT'
+  | 'EXTRA_BILL'
   | 'OTHER_INCOME'
   | 'EXPENSE'
   | 'SALARY'
@@ -165,7 +166,9 @@ export async function getDayBook(from: Date, to: Date) {
               : 'ROOM_ADVANCE'
           : e.category === 'BANQUET'
             ? 'BANQUET_PAYMENT'
-            : 'OTHER_INCOME'
+            : e.category === 'EXTRA_BILL'
+              ? 'EXTRA_BILL'
+              : 'OTHER_INCOME'
       entries.push({
         id: `led-${e.id}`,
         date: e.date.toISOString(),

@@ -39,6 +39,7 @@ import { api, apiAs, formatINR, formatDate, formatDateTime, exportCSV, printTabl
 import { calcNights, nextAutoExtensionAt, istDateStr } from '@/lib/stay'
 import { Loader2, UserPlus, LogIn, CalendarClock, XCircle, ArrowLeftRight, Wallet, Pencil, Save, Trash2, AlertTriangle, Clock, ShieldAlert, History, Eye, Phone, Info } from 'lucide-react'
 import { AdminDeleteDialog } from './admin-delete-dialog'
+import { welcomeFromBooking } from '@/lib/welcome'
 import { getCachedUser } from './user-context'
 
 interface Guest {
@@ -296,6 +297,7 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
       if (res === null) return
       await load()
       onDataChanged()
+      if (act === 'checkin') welcomeFromBooking(res, booking.room?.number)
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Action failed')
     } finally {
@@ -410,8 +412,9 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
 
   // Move targets: same derived state as the Rooms grid (no in-house guest, not under maintenance, no arrival due today)
   const vacantRooms = rooms.filter((r) => {
-    const st = getRoomOperationalState(r).displayStatus
-    return st !== 'OCCUPIED' && st !== 'MAINTENANCE' && st !== 'BOOKED'
+    const op = getRoomOperationalState(r)
+    const st = op.displayStatus
+    return st !== 'OCCUPIED' && st !== 'MAINTENANCE' && st !== 'BOOKED' && !op.todayBooking
   })
 
   return (
@@ -440,8 +443,9 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
             key: 'payment',
             label: 'Payment',
             options: [
-              { value: 'PAID', label: 'Paid / Confirmed' },
-              { value: 'PARTIAL', label: 'Partial / Balance Due' },
+              { value: 'PAID', label: 'Fully paid' },
+              { value: 'PARTIAL', label: 'Partly paid / balance due' },
+              { value: 'UNPAID', label: 'Nothing paid yet' },
             ],
           },
           {
@@ -1140,7 +1144,8 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                   <div>Check-out: <span className="font-medium text-foreground">{formatDate(viewDetailsBooking.checkOut)} ({viewDetailsBooking.days} nights)</span></div>
                   <div>Rate / Night: <span className="font-medium text-foreground">{formatINR(viewDetailsBooking.ratePerDay)}</span></div>
                   <div>Total Est. Room Charge: <span className="font-medium text-foreground">{formatINR(viewDetailsBooking.ratePerDay * viewDetailsBooking.days)}</span></div>
-                  <div>Advance Paid: <span className="font-semibold text-emerald-600">{formatINR(viewDetailsBooking.advance || 0)}</span></div>
+                  <div>Advance Paid: <span className={`font-semibold ${(viewDetailsBooking.advance || 0) > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{(viewDetailsBooking.advance || 0) > 0 ? formatINR(viewDetailsBooking.advance || 0) : 'Not paid yet'}</span></div>
+                  <div>Payment: <span className="font-semibold text-foreground">{{ PAID: 'Fully paid', PARTIAL: 'Partly paid', UNPAID: 'Nothing paid yet' }[bookingPaymentStatus(viewDetailsBooking)]}</span></div>
                   <div>Corporate Booking: <span className="font-medium text-foreground">{viewDetailsBooking.isCorporate ? 'Yes' : 'No'}</span></div>
                   <div>Booking Created: <span className="font-medium text-foreground">{formatDateTime(viewDetailsBooking.createdAt)}</span></div>
                 </div>

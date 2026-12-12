@@ -12,8 +12,10 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
+import { toast } from '@/hooks/use-toast'
 import { api, apiAs, formatINR, formatDateTime } from '@/lib/hotel-utils'
-import { triggerPrintFoodBill } from '@/lib/print-invoice'
+import { combineFoodOrders, triggerPrintFoodBill } from '@/lib/print-invoice'
 import { getCachedUser } from './user-context'
 import {
   Utensils,
@@ -117,6 +119,26 @@ export function RoomFoodBillDialog({
     [pendingOrders]
   )
 
+  const pendingGst = Math.round(pendingOrders.reduce((s, o) => s + (o.taxAmount || 0), 0) * 100) / 100
+  const [gstBusy, setGstBusy] = useState(false)
+
+  // Switch food GST on / off for the unsettled orders of this room
+  async function setPendingGst(on: boolean) {
+    setGstBusy(true)
+    try {
+      await apiAs('/api/orders', getCachedUser(), {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'gst', ids: pendingOrders.map((o) => o.id), gstEnabled: on }),
+      })
+      await load()
+      if (onDataChanged) onDataChanged()
+    } catch (e) {
+      toast({ variant: 'destructive', title: 'Food GST not changed', description: e instanceof Error ? e.message : 'Try again' })
+    } finally {
+      setGstBusy(false)
+    }
+  }
+
   const allItems = useMemo(() => {
     return pendingOrders.flatMap((o) => o.items)
   }, [pendingOrders])
@@ -140,24 +162,12 @@ export function RoomFoodBillDialog({
     if (pendingOrders.length === 0 && orders.length === 0) return
 
     const targetOrders = pendingOrders.length > 0 ? pendingOrders : orders
-    const r2 = (n: number) => Math.round(n * 100) / 100
-    // Carry each order's GST onto the combined bill, so a GST fooding bill prints as a tax invoice
-    const taxed = targetOrders.find((o) => (o.taxAmount || 0) > 0)
-    const aggregatedOrder: FoodOrder = {
-      id: targetOrders[0]?.id || 'FOOD-ROOM',
-      subtotal: r2(targetOrders.reduce((s, o) => s + (o.subtotal ?? o.total - (o.taxAmount || 0)), 0)),
-      taxAmount: r2(targetOrders.reduce((s, o) => s + (o.taxAmount || 0), 0)),
-      cgstPercent: taxed?.cgstPercent || 0,
-      sgstPercent: taxed?.sgstPercent || 0,
-      total: r2(targetOrders.reduce((s, o) => s + o.total, 0)),
+    const aggregatedOrder = combineFoodOrders(targetOrders, {
+      roomId,
+      roomNumber,
+      guestName,
       status: pendingOrders.length > 0 ? 'PENDING' : 'PAID',
-      items: targetOrders.flatMap((o) => o.items),
-      room: { id: roomId || '', number: roomNumber || '' },
-      booking: { guest: { id: '', name: guestName || 'Guest' } },
-      createdAt: targetOrders[0]?.createdAt || new Date().toISOString(),
-      notes: targetOrders.map((o) => o.notes).filter(Boolean).join('; ') || undefined,
-    }
-
+    })
     triggerPrintFoodBill(aggregatedOrder, settings)
   }
 
@@ -205,6 +215,18 @@ export function RoomFoodBillDialog({
                   {formatINR(pendingFoodTotal)}
                 </span>
               </div>
+              {pendingOrders.length > 0 && (
+                <div className="flex items-center justify-between border-t border-emerald-200 pt-2 text-xs dark:border-emerald-900">
+                  <span>
+                    GST on food bill
+                    {pendingGst > 0 && <span className="text-muted-foreground"> · CGST + SGST {formatINR(pendingGst)} included</span>}
+                  </span>
+                  <span className="flex items-center gap-1">
+                    {gstBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <Switch checked={pendingGst > 0} disabled={gstBusy} onCheckedChange={setPendingGst} className="scale-75" aria-label="GST on food bill" />
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* List of Orders / Items */}

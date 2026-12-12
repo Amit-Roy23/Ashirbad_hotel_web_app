@@ -52,8 +52,12 @@ import {
   Phone,
   ArrowDownRight,
   Search,
+  FilePlus2,
+  Users,
 } from 'lucide-react'
 import { AdminDeleteDialog } from './admin-delete-dialog'
+import { ExtraBillsPanel } from './extra-bills'
+import { SplitBillDialog } from './split-bill-dialog'
 
 interface Guest {
   id: string
@@ -126,7 +130,8 @@ interface TabProps {
 }
 
 export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProps) {
-  const [activeTab, setActiveTab] = useState<'CHECKOUT' | 'BOOKING'>('CHECKOUT')
+  const [activeTab, setActiveTab] = useState<'CHECKOUT' | 'BOOKING' | 'EXTRA'>('CHECKOUT')
+  const [splitBillId, setSplitBillId] = useState<string | null>(null)
   const [allBookings, setAllBookings] = useState<Booking[]>([])
   const [bills, setBills] = useState<Bill[]>([])
   const [settings, setSettings] = useState<Record<string, string>>({})
@@ -348,18 +353,18 @@ export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProp
     <div className="space-y-5">
       {/* Top Segmented Tabs: Checkout Bills vs Booking Bills */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-2 shadow-xs">
-        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+        <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:flex-wrap">
           <Button
             variant={activeTab === 'CHECKOUT' ? 'default' : 'ghost'}
             className={
               activeTab === 'CHECKOUT'
-                ? 'bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-xs max-sm:px-1 max-sm:text-xs'
+                : 'text-muted-foreground hover:text-foreground max-sm:px-1 max-sm:text-xs'
             }
             onClick={() => setActiveTab('CHECKOUT')}
           >
             <Receipt className="h-4 w-4 max-sm:hidden sm:mr-2" />
-            <span className="sm:hidden">Checkout Bills</span>
+            <span className="sm:hidden">Checkout</span>
             <span className="hidden sm:inline">Checkout Bills (Final Settlement Invoices)</span>
             <Badge variant="secondary" className="ml-1.5 bg-white/20 text-current sm:ml-2">
               {bills.length}
@@ -370,24 +375,40 @@ export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProp
             variant={activeTab === 'BOOKING' ? 'default' : 'ghost'}
             className={
               activeTab === 'BOOKING'
-                ? 'bg-amber-600 hover:bg-amber-700 text-white font-semibold shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'bg-amber-600 hover:bg-amber-700 text-white font-semibold shadow-xs max-sm:px-1 max-sm:text-xs'
+                : 'text-muted-foreground hover:text-foreground max-sm:px-1 max-sm:text-xs'
             }
             onClick={() => setActiveTab('BOOKING')}
           >
             <CalendarCheck className="h-4 w-4 max-sm:hidden sm:mr-2" />
-            <span className="sm:hidden">Booking Bills</span>
+            <span className="sm:hidden">Booking</span>
             <span className="hidden sm:inline">Booking Bills (Advance Receipts)</span>
             <Badge variant="secondary" className="ml-1.5 bg-white/20 text-current sm:ml-2">
               {advanceBookings.length}
             </Badge>
+          </Button>
+
+          <Button
+            variant={activeTab === 'EXTRA' ? 'default' : 'ghost'}
+            className={
+              activeTab === 'EXTRA'
+                ? 'bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-xs max-sm:px-1 max-sm:text-xs'
+                : 'text-muted-foreground hover:text-foreground max-sm:px-1 max-sm:text-xs'
+            }
+            onClick={() => setActiveTab('EXTRA')}
+          >
+            <FilePlus2 className="h-4 w-4 max-sm:hidden sm:mr-2" />
+            <span className="sm:hidden">Extra</span>
+            <span className="hidden sm:inline">Extra Bills (Laundry, Damage, Services)</span>
           </Button>
         </div>
 
         <div className="text-xs text-muted-foreground px-2">
           {activeTab === 'CHECKOUT'
             ? `${inHouseBookings.length} guest(s) ready to checkout`
-            : `${formatINR(advanceBookings.reduce((s, b) => s + (b.advance || 0), 0))} total advance collected`}
+            : activeTab === 'BOOKING'
+              ? `${formatINR(advanceBookings.reduce((s, b) => s + (b.advance || 0), 0))} total advance collected`
+              : 'Bills outside the checkout bill'}
         </div>
       </div>
 
@@ -840,6 +861,16 @@ export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProp
                             <Button
                               variant="ghost"
                               size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:bg-violet-50 hover:text-violet-700 dark:hover:bg-violet-950/40"
+                              title="Split bill (shared room)"
+                              aria-label="Split bill for shared room"
+                              onClick={() => setSplitBillId(b.id)}
+                            >
+                              <Users className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               className="h-7 w-7 text-muted-foreground hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40"
                               title="Edit Bill & GST"
                               onClick={() => setEditBill(b)}
@@ -871,6 +902,10 @@ export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProp
       {/* ========================================================= */}
       {/* TAB 2: BOOKING BILLS (ADVANCE RECEIPTS) */}
       {/* ========================================================= */}
+      {activeTab === 'EXTRA' && <ExtraBillsPanel refreshKey={refreshKey} onDataChanged={onDataChanged} />}
+
+      {splitBillId && <SplitBillDialog billId={splitBillId} settings={settings} onClose={() => setSplitBillId(null)} />}
+
       {activeTab === 'BOOKING' && (
         <div className="space-y-5">
           {/* Summary Stat Cards for Advance Bookings */}
@@ -1152,12 +1187,15 @@ export function BillingTab({ refreshKey, onDataChanged, initialFilter }: TabProp
           {lastBill && (
             <div className="space-y-3">
               <PrintableInvoice bill={lastBill as any} settings={settings} />
-              <div className="flex gap-2 print:hidden">
+              <div className="flex flex-wrap gap-2 print:hidden">
                 <Button className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold" onClick={() => triggerPrintInvoice(lastBill, settings)}>
                   <Printer className="mr-2 h-4 w-4" /> Print / Save PDF
                 </Button>
                 <Button variant="outline" onClick={() => setEditBill(lastBill)}>
                   <Edit3 className="mr-2 h-4 w-4 text-emerald-600" /> Edit Bill
+                </Button>
+                <Button variant="outline" onClick={() => setSplitBillId(lastBill.id)}>
+                  <Users className="mr-2 h-4 w-4 text-violet-600" /> Split
                 </Button>
                 <Button variant="destructive" onClick={() => deleteBill(lastBill)}>
                   <Trash2 className="mr-2 h-4 w-4" /> Delete
