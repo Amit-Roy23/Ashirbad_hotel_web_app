@@ -515,3 +515,168 @@ export async function triggerPrintBanquetAdvanceReceipt(booking: BanquetBooking)
     setTimeout(() => document.body.removeChild(iframe), 1000)
   }, 300)
 }
+
+export interface BanquetCancelInfo {
+  cancelledAt: string
+  by: string
+  reason: string
+  refund: number
+  refundMethod: string
+  note: string
+}
+
+/** Reads the cancellation line the server appends to a cancelled booking's notes. */
+export function parseBanquetCancel(notes?: string | null): BanquetCancelInfo | null {
+  if (!notes) return null
+  const matches = [...notes.matchAll(/\[CANCELLED on ([^\]]*)\]/g)]
+  const last = matches[matches.length - 1]
+  if (!last) return null
+  const parts = last[1].split(' | ')
+  const head = parts.shift() || ''
+  const byIdx = head.indexOf(' by ')
+  const info: BanquetCancelInfo = {
+    cancelledAt: byIdx >= 0 ? head.slice(0, byIdx) : head,
+    by: byIdx >= 0 ? head.slice(byIdx + 4) : '',
+    reason: '',
+    refund: 0,
+    refundMethod: '',
+    note: '',
+  }
+  for (const p of parts) {
+    if (p.startsWith('Reason: ')) info.reason = p.slice(8)
+    else if (p.startsWith('Note: ')) info.note = p.slice(6)
+    else if (p.startsWith('Refund: ')) {
+      const m = p.match(/Refund: ₹([\d.]+)(?: via (.+))?/)
+      if (m) {
+        info.refund = Number(m[1]) || 0
+        info.refundMethod = m[2] || ''
+      }
+    }
+  }
+  return info
+}
+
+/**
+ * Cancellation receipt for a cancelled banquet booking: the event that was booked, the advance
+ * taken, what was refunded (and how) and what the hotel kept.
+ */
+export async function triggerPrintBanquetCancellationReceipt(booking: BanquetBooking) {
+  if (!booking) return
+  let settings: Record<string, string> = {}
+  try {
+    settings = (await api<Record<string, string>>('/api/settings')) || {}
+  } catch {
+    // print with what we have
+  }
+  const hotelName = settings.hotelName || 'Ashirbad Lodge & Banquets'
+  const hotelAddress = settings.hotelAddress || ''
+  const hotelPhone = settings.hotelPhone || ''
+  const hotelGstin = settings.hotelGstin || ''
+  const info = parseBanquetCancel(booking.notes)
+  const advance = Number(booking.advancePaid) || 0
+  const refund = Math.min(advance, info?.refund || 0)
+  const retained = Math.max(0, Math.round((advance - refund) * 100) / 100)
+  const days = Math.max(1, Number(booking.days) || 1)
+  const lastDay = addDaysStr(booking.eventDate.slice(0, 10), days - 1)
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Cancellation Receipt ${esc(booking.bookingNumber)} - ${esc(hotelName)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; padding: 8mm; font-size: 12.5px; line-height: 1.5; }
+    .card { max-width: 720px; margin: 0 auto; border: 1.5px solid #991b1b; border-radius: 10px; padding: 22px; }
+    .head { display: flex; justify-content: space-between; gap: 16px; border-bottom: 2px solid #991b1b; padding-bottom: 12px; }
+    .hotel { font-size: 20px; font-weight: 800; color: #991b1b; }
+    .muted { color: #6b7280; font-size: 11.5px; }
+    .badge { display: inline-block; padding: 4px 12px; border-radius: 999px; background: #fef2f2; color: #991b1b; font-weight: 700; font-size: 11px; letter-spacing: .5px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+    .box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
+    .box h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #991b1b; margin-bottom: 6px; }
+    .row { display: flex; justify-content: space-between; gap: 10px; }
+    .row span:first-child { color: #6b7280; }
+    .row span:last-child { font-weight: 600; text-align: right; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    td { border-bottom: 1px solid #e5e7eb; padding: 6px 4px; }
+    .r { text-align: right; white-space: nowrap; }
+    .total td { font-weight: 800; border-top: 2px solid #111827; border-bottom: 0; font-size: 13.5px; }
+    .section { margin-top: 16px; font-weight: 700; }
+    .sign { display: flex; justify-content: space-between; margin-top: 40px; font-size: 11.5px; color: #374151; }
+    .sign div { border-top: 1px solid #9ca3af; padding-top: 4px; width: 200px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div>
+        <div class="hotel">${esc(hotelName)}</div>
+        ${hotelAddress ? `<div class="muted">${esc(hotelAddress)}</div>` : ''}
+        ${hotelPhone ? `<div class="muted">Ph: ${esc(hotelPhone)}</div>` : ''}
+        ${hotelGstin ? `<div class="muted">GSTIN: ${esc(hotelGstin)}</div>` : ''}
+      </div>
+      <div style="text-align:right">
+        <div class="badge">BANQUET CANCELLATION RECEIPT</div>
+        <div style="margin-top:6px; font-weight:700">${esc(booking.bookingNumber)}</div>
+        <div class="muted">Booked on ${formatDateTime(booking.createdAt)}</div>
+        ${info?.cancelledAt ? `<div class="muted">Cancelled on ${esc(info.cancelledAt)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="box">
+        <h4>Host / Client</h4>
+        <div class="row"><span>Name</span><span>${esc(booking.customerName)}</span></div>
+        <div class="row"><span>Phone</span><span>${esc(booking.customerPhone)}</span></div>
+        ${booking.companyName ? `<div class="row"><span>Company</span><span>${esc(booking.companyName)}</span></div>` : ''}
+        ${booking.gstNumber ? `<div class="row"><span>GSTIN</span><span>${esc(booking.gstNumber)}</span></div>` : ''}
+      </div>
+      <div class="box">
+        <h4>Cancelled Event</h4>
+        <div class="row"><span>Occasion</span><span>${esc(booking.eventName)}</span></div>
+        <div class="row"><span>Hall</span><span>${esc(booking.hall?.name || '')}</span></div>
+        <div class="row"><span>Date</span><span>${formatDate(booking.eventDate)}${days > 1 ? ` to ${formatDate(lastDay)} (${days} days)` : ''}</span></div>
+        <div class="row"><span>Time</span><span>${esc(slotLabel(booking.slot, booking.startTime, booking.endTime))}</span></div>
+        <div class="row"><span>Estimate</span><span>${formatINR(booking.totalEstimated)}</span></div>
+      </div>
+    </div>
+
+    <div class="section">Settlement</div>
+    <table>
+      <tbody>
+        <tr><td>Advance received</td><td class="r">${formatINR(advance)}</td></tr>
+        <tr><td>Refunded to customer${info?.refundMethod && refund > 0 ? ` (${esc(info.refundMethod)})` : ''}</td><td class="r">${refund > 0 ? '- ' : ''}${formatINR(refund)}</td></tr>
+        <tr class="total"><td>Cancellation charge retained</td><td class="r">${formatINR(retained)}</td></tr>
+      </tbody>
+    </table>
+    ${info?.reason ? `<p style="margin-top:12px"><b>Reason:</b> ${esc(info.reason)}</p>` : ''}
+    ${info?.note ? `<p class="muted">Note: ${esc(info.note)}</p>` : ''}
+    ${info?.by ? `<p class="muted">Cancelled by ${esc(info.by)}</p>` : ''}
+    <p class="muted" style="margin-top:10px">This booking is cancelled and the hall date has been released.</p>
+
+    <div class="sign"><div>Customer Signature</div><div>For ${esc(hotelName)}</div></div>
+  </div>
+</body>
+</html>`
+
+  const iframe = document.createElement('iframe')
+  iframe.style.position = 'fixed'
+  iframe.style.right = '0'
+  iframe.style.bottom = '0'
+  iframe.style.width = '0'
+  iframe.style.height = '0'
+  iframe.style.border = '0'
+  document.body.appendChild(iframe)
+  const doc = iframe.contentWindow?.document
+  if (!doc) return
+  doc.open()
+  doc.write(html)
+  doc.close()
+  setTimeout(() => {
+    iframe.contentWindow?.focus()
+    iframe.contentWindow?.print()
+    setTimeout(() => document.body.removeChild(iframe), 1000)
+  }, 300)
+}

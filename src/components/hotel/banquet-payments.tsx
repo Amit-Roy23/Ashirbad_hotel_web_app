@@ -32,7 +32,7 @@ const KIND: Record<History['payments'][number]['kind'], string> = {
 }
 
 /** Every payment and refund of a banquet booking, with the totals against the estimate or invoice */
-export function BanquetPaymentHistory({ bookingId, refreshKey = 0 }: { bookingId: string; refreshKey?: number }) {
+export function BanquetPaymentHistory({ bookingId, refreshKey = 0, cancelled = false }: { bookingId: string; refreshKey?: number; cancelled?: boolean }) {
   const [h, setH] = useState<History | null>(null)
 
   useEffect(() => {
@@ -66,6 +66,23 @@ export function BanquetPaymentHistory({ bookingId, refreshKey = 0 }: { bookingId
           ))}
         </ul>
       )}
+      {cancelled ? (
+        // A cancelled booking owes nothing: show what came in, what went back and what the hotel kept
+        <div className="mt-2 space-y-0.5 border-t pt-1.5">
+          <div className="flex justify-between">
+            <span>Received</span>
+            <b>{formatINR(h.received)}</b>
+          </div>
+          <div className="flex justify-between text-muted-foreground">
+            <span>Refunded</span>
+            <span>{formatINR(h.refunded)}</span>
+          </div>
+          <div className="flex justify-between font-semibold">
+            <span>Kept by hotel (cancellation)</span>
+            <b>{formatINR(Math.max(0, h.received - h.refunded))}</b>
+          </div>
+        </div>
+      ) : (
       <div className="mt-2 space-y-0.5 border-t pt-1.5">
         <div className="flex justify-between">
           <span>{h.stage === 'INVOICE' ? `Invoice ${h.billNumber} total` : 'Estimate (before GST)'}</span>
@@ -87,6 +104,7 @@ export function BanquetPaymentHistory({ bookingId, refreshKey = 0 }: { bookingId
         )}
         {h.excessAdvance > 0 && <p className="text-amber-700 dark:text-amber-400">Advance {formatINR(h.excessAdvance)} more than the invoice — refund due.</p>}
       </div>
+      )}
     </div>
   )
 }

@@ -76,6 +76,23 @@ const SLOTS = [
   { value: 'CUSTOM', label: 'Custom Hours (set start & end time)' },
 ]
 
+// The last "catering included" choice is the default for the next new booking (per device)
+const CATERING_PREF_KEY = 'banquet-catering-default'
+function readCateringDefault(): boolean {
+  try {
+    return localStorage.getItem(CATERING_PREF_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+function saveCateringDefault(on: boolean) {
+  try {
+    localStorage.setItem(CATERING_PREF_KEY, on ? 'on' : 'off')
+  } catch {
+    // storage unavailable: the default just stays "included"
+  }
+}
+
 export function BanquetBookingDialog({
   open,
   onOpenChange,
@@ -171,7 +188,7 @@ export function BanquetBookingDialog({
       setNotes(booking.notes || '')
     } else {
       setIncludeVenueRent(true)
-      setIncludeCatering(true)
+      setIncludeCatering(readCateringDefault())
       if (halls.length > 0 && !hallId) {
         const first = halls[0]
         setHallId(first.id)
@@ -380,6 +397,7 @@ export function BanquetBookingDialog({
             notes,
           }),
         })
+        saveCateringDefault(includeCatering)
         toast({ variant: 'success', title: 'Banquet Booked', description: `Banquet booking confirmed for ${customerName}.` })
         onSuccess(saved, true)
       }
@@ -877,6 +895,7 @@ export function BanquetBookingDialog({
                       checked={includeCatering}
                       onCheckedChange={(on) => {
                         setIncludeCatering(on)
+                        saveCateringDefault(on)
                         // Switching catering back on with no rate: start from a default plate rate
                         if (on && !(parseFloat(foodRatePerPlate) > 0)) setFoodRatePerPlate('650')
                         if (on && !foodPackageName.trim()) setFoodPackageName('Standard Buffet')

@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { apiAs, formatINR } from '@/lib/hotel-utils'
 import { getCachedUser } from './user-context'
+import { ROOM_TYPE_NAMES, bedsForType } from '@/lib/room-types'
 import { toast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
@@ -164,12 +165,26 @@ function EditRoomForm({
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <Label htmlFor="er-type">Room Type</Label>
-          <Input id="er-type" list="er-types" value={type} onChange={(e) => setType(e.target.value)} />
-          <datalist id="er-types">
-            {types.map((t) => (
-              <option key={t} value={t} />
-            ))}
-          </datalist>
+          <Select
+            value={type}
+            onValueChange={(v) => {
+              setType(v)
+              const beds = bedsForType(v)
+              if (beds) setCapacity(String(beds))
+            }}
+          >
+            <SelectTrigger id="er-type" className="w-full" aria-label="Room type">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[...new Set([...ROOM_TYPE_NAMES, room.type])].map((t) => (
+                <SelectItem key={t} value={t}>
+                  {t}
+                  {!ROOM_TYPE_NAMES.includes(t) ? ' (old name)' : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="er-floor">Floor</Label>
