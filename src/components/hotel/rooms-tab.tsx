@@ -34,6 +34,7 @@ import { TableControls } from './table-controls'
 import { Separator } from '@/components/ui/separator'
 import { api, apiAs, formatINR, formatDate, formatDateTime, getRoomOperationalState, todayStr, addDays, toDateStr, matchesSearch } from '@/lib/hotel-utils'
 import { nextAutoExtensionAt } from '@/lib/stay'
+import { welcomeFromBooking } from '@/lib/welcome'
 import { getCachedUser } from './user-context'
 import { runWithAdminPin } from '@/lib/admin-pin'
 import { toast } from '@/hooks/use-toast'
@@ -586,7 +587,7 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
                   <button
                     key={room.id}
                     onClick={() => {
-                      if (opState.displayStatus === 'VACANT') {
+                      if (opState.displayStatus === 'VACANT' && !opState.todayBooking) {
                         setCheckinRoom(room)
                       } else {
                         setViewRoom(room)
@@ -634,7 +635,14 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
                     ) : opState.displayStatus === 'MAINTENANCE' ? (
                       <p className="mt-1 text-[10px] font-bold text-zinc-700 dark:text-zinc-300">Maintenance</p>
                     ) : (
-                      <p className="mt-1 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400">{formatINR(room.rate)} · Vacant</p>
+                      <div className="mt-1">
+                        <p className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-400">{formatINR(room.rate)} · Vacant</p>
+                        {opState.isNoShow && (
+                          <p className="truncate text-[9px] font-semibold text-amber-900 dark:text-amber-300">
+                            Not arrived: {opState.todayBooking?.guest?.name?.split(' ')[0] || 'Guest'}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </button>
                 )
@@ -875,16 +883,10 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
         onOpenChange={(o) => !o && setCheckinRoom(null)}
         room={checkinRoom}
         onSuccess={async () => {
-          const targetRoomId = checkinRoom?.id
+          // The welcome screen opens after a check-in (the room's details are one tap away)
           const updatedRooms = await api<Room[]>('/api/rooms')
           setRooms(updatedRooms)
           onDataChanged()
-          if (targetRoomId) {
-            const freshRoom = updatedRooms.find((r) => r.id === targetRoomId)
-            if (freshRoom) {
-              setViewRoom(freshRoom)
-            }
-          }
         }}
       />
 
@@ -1057,11 +1059,11 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
                   )}
 
                   {/* Advance Booked Room details (DUE TODAY) */}
-                  {opState.displayStatus === 'BOOKED' && opState.todayBooking && (
+                  {!opState.activeBooking && opState.todayBooking && (
                     <div className="space-y-3">
                       <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/40">
                         <div className="flex items-center justify-between border-b border-amber-200/60 pb-1.5 dark:border-amber-800/60">
-                          <span className="font-bold text-amber-900 dark:text-amber-200">Advance Reservation (Due Today)</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-200">{opState.isNoShow ? `Booked guest not arrived (since ${formatDate(opState.todayBooking.checkIn)})` : 'Advance Reservation (Due Today)'}</span>
                           <span className="text-[11px] font-semibold rounded bg-amber-200/70 px-1.5 py-0.5 text-amber-900 dark:bg-amber-950 dark:text-amber-200">
                             Booked
                           </span>
@@ -1125,6 +1127,7 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
                               await load()
                               onDataChanged()
                               setViewRoom(null)
+                              welcomeFromBooking(res, currentRoom.number)
                               toast({
                                 variant: 'success',
                                 title: 'Check-In Completed',

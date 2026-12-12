@@ -20,6 +20,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { IdScanPicker, uploadIdImages, type IdImage } from './id-scan'
+import { showWelcome } from '@/lib/welcome'
 import { api, apiAs, addDays, formatINR, sanitizePhone, todayStr, formatDate, formatDateTime, toDateStr, doDateRangesOverlap, GovIdType, GOV_ID_TYPES, validateGovId, parseGovId } from '@/lib/hotel-utils'
 import { calcNights, maxGuestsFor } from '@/lib/stay'
 import { getCachedUser } from './user-context'
@@ -90,6 +92,7 @@ interface CheckinDialogProps {
 
 export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode = 'CHECKIN' }: CheckinDialogProps) {
   const [bookingMode, setBookingMode] = useState<'CHECKIN' | 'BOOKING'>(initialMode)
+  const [idImages, setIdImages] = useState<IdImage[]>([])
   const [phone, setPhone] = useState('')
   const [name, setName] = useState('')
   const [idType, setIdType] = useState<GovIdType>('AADHAAR')
@@ -342,8 +345,31 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
         }),
       }))
       if (created === null) return
+      const saved = created as { id?: string; guestId?: string; checkOut?: string; guest?: { id?: string } }
+      let photos = 0
+      if (saved?.id && idImages.length > 0) {
+        try {
+          await uploadIdImages(saved.id, saved.guestId || saved.guest?.id, idImages)
+          photos = idImages.length
+        } catch (e) {
+          toast({ variant: 'destructive', title: 'ID photo not saved', description: e instanceof Error ? e.message : 'Scan it again from the welcome screen' })
+        }
+      }
+      setIdImages([])
       onSuccess()
       onOpenChange(false)
+      if (!isAdvance && saved?.id) {
+        showWelcome({
+          bookingId: saved.id,
+          guestId: saved.guestId || saved.guest?.id,
+          guestName: name.trim(),
+          phone: cleanPhone,
+          roomNumber: String(room.number),
+          checkOut: saved.checkOut || checkOut,
+          guestCount: count,
+          idPhotos: photos,
+        })
+      }
       if (isAdvance) {
         toast({
           variant: 'success',
@@ -706,6 +732,10 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
                   required
                 />
               </div>
+            </div>
+
+            <div className="pt-1">
+              <IdScanPicker images={idImages} onChange={setIdImages} />
             </div>
 
             {/* Real-time validation message */}

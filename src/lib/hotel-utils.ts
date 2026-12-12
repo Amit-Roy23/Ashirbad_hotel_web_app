@@ -19,6 +19,15 @@ export function formatDateTime(d: string | Date | null | undefined): string {
   )
 }
 
+/** A date as the value of an <input type="datetime-local"> (local time, to the minute) */
+export function toLocalInput(d: string | Date | null | undefined): string {
+  if (!d) return ''
+  const x = new Date(d)
+  if (isNaN(x.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`
+}
+
 export function todayStr(): string {
   const d = new Date()
   const y = d.getFullYear()
@@ -371,6 +380,8 @@ export interface RoomOperationalState {
   availableUntilDate: string | null
   availableUntilFormatted: string | null
   maxNightsAvailable: number | null
+  /** A reservation whose arrival date has passed without check-in: the room shows vacant, the booking can still be checked in or cancelled */
+  isNoShow: boolean
   displayStatus: 'OCCUPIED' | 'BOOKED' | 'VACANT_WITH_FUTURE' | 'DIRTY' | 'MAINTENANCE' | 'VACANT'
 }
 
@@ -393,6 +404,7 @@ export function getRoomOperationalState(room: RoomWithBookings | any): RoomOpera
     availableUntilDate: null,
     availableUntilFormatted: null,
     maxNightsAvailable: null,
+    isNoShow: false,
     displayStatus: 'VACANT',
   }
 
@@ -449,10 +461,14 @@ export function getRoomOperationalState(room: RoomWithBookings | any): RoomOpera
     futureAvailableFromFormatted = formatDate(activeBooking.checkOut)
   }
 
+  // Booked for an earlier date and never arrived: not "due today" any more
+  const isNoShow = !!todayBooking && toDateStr(todayBooking.checkIn) < curTodayStr
+
   const baseResult = {
     isOccupied: false,
     activeBooking,
-    isBookedToday: !!todayBooking,
+    isNoShow,
+    isBookedToday: !!todayBooking && !isNoShow,
     todayBooking,
     hasFutureBooking,
     nextFutureBooking,
@@ -472,7 +488,7 @@ export function getRoomOperationalState(room: RoomWithBookings | any): RoomOpera
     }
   }
 
-  if (todayBooking) {
+  if (todayBooking && !isNoShow) {
     return {
       ...baseResult,
       displayStatus: 'BOOKED',

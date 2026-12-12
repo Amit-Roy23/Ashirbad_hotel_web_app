@@ -24,7 +24,8 @@ import { Switch } from '@/components/ui/switch'
 import { useTheme } from 'next-themes'
 import { api, apiAs, formatDateTime, exportCSV, printTableReport } from '@/lib/hotel-utils'
 import { askAdminPin } from '@/lib/admin-pin'
-import { normalizeHalfRate } from '@/lib/gst'
+import { gstPairFromSettings } from '@/lib/gst'
+import { DEFAULT_WELCOME } from '@/lib/welcome'
 import { GstPicker } from './gst-picker'
 import { useUser, getCachedUser } from './user-context'
 import { LoginDialog } from './login-dialog'
@@ -140,7 +141,19 @@ export function SettingsTab({ refreshKey, onDataChanged }: TabProps) {
       const updated = await apiAs<Record<string, string>>('/api/settings', currentUser, {
         method: 'PATCH',
         adminPin,
-        body: JSON.stringify(settings),
+        // GST halves always saved equal (older settings like 2.5 + 0 are evened out)
+        body: JSON.stringify({
+          ...settings,
+          ...Object.fromEntries(
+            (['lodging', 'food', 'banquet'] as const).flatMap((k) => {
+              const pr = gstPairFromSettings(settings, k)
+              return [
+                [`${k}Cgst`, String(pr.cgst)],
+                [`${k}Sgst`, String(pr.sgst)],
+              ]
+            })
+          ),
+        }),
       })
       if (updated && typeof updated === 'object') {
         setSettings(updated)
@@ -261,6 +274,20 @@ export function SettingsTab({ refreshKey, onDataChanged }: TabProps) {
                 <Label htmlFor="s-gstin">Hotel GSTIN</Label>
                 <Input id="s-gstin" value={settings.hotelGstin || ''} onChange={(e) => setSettings({ ...settings, hotelGstin: e.target.value })} placeholder="e.g. 19AAAAA0000A1Z5" />
               </div>
+              <div className="col-span-2 space-y-1.5">
+                <Label htmlFor="s-welcome">Welcome message (shown after check-in)</Label>
+                <textarea
+                  id="s-welcome"
+                  rows={3}
+                  value={settings.welcomeMessage || ''}
+                  placeholder={DEFAULT_WELCOME}
+                  onChange={(e) => setSettings({ ...settings, welcomeMessage: e.target.value })}
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Use {'{name}'}, {'{room}'}, {'{checkout}'}, {'{hotel}'}, {'{phone}'} - they are filled in for each guest. Leave empty for the default message.
+                </p>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 border-t pt-3">
@@ -296,13 +323,14 @@ export function SettingsTab({ refreshKey, onDataChanged }: TabProps) {
                 />
               </div>
               <div className="space-y-1.5 col-span-2 sm:col-span-1">
-                <Label htmlFor="s-rgstin">Restaurant GSTIN</Label>
+                <Label htmlFor="s-rgstin">Restaurant GSTIN (only if different)</Label>
                 <Input
                   id="s-rgstin"
                   value={settings.restaurantGstin || ''}
                   onChange={(e) => setSettings({ ...settings, restaurantGstin: e.target.value })}
-                  placeholder="e.g. 19AAAAA0000A1Z5"
+                  placeholder={settings.hotelGstin ? `Blank = lodge GSTIN ${settings.hotelGstin}` : 'Blank = lodge GSTIN'}
                 />
+                <p className="text-[11px] text-muted-foreground">Leave blank when the restaurant has no GSTIN of its own: GST food bills then show the lodge GSTIN.</p>
               </div>
               <div className="col-span-2 space-y-1.5">
                 <Label htmlFor="s-rfssai">FSSAI License No.</Label>
@@ -319,15 +347,15 @@ export function SettingsTab({ refreshKey, onDataChanged }: TabProps) {
               <Percent className="h-4 w-4 text-emerald-600" />
               <p className="text-sm font-semibold">Billing &amp; Tax Rules</p>
             </div>
-            {/* GST section: CGST + SGST (each 0% or 2.5%) with on/off, for lodging and food bills */}
+            {/* GST section: rate (CGST = SGST, editable) with on/off, for lodging and food bills */}
             {([
               { key: 'lodging', title: 'Lodging Bill GST', hint: 'Default CGST / SGST on room checkout bills' },
               { key: 'food', title: 'Food Bill GST', hint: 'Default CGST / SGST on restaurant and room-service food bills (can be switched per order)' },
+              { key: 'banquet', title: 'Banquet Bill GST', hint: 'Default GST on banquet invoices (can be changed on each bill; off = estimate)' },
             ] as const).map((sec) => {
               const enabledKey = `${sec.key}GstEnabled`
-              const on = sec.key === 'lodging' ? settings[enabledKey] !== 'false' : settings[enabledKey] === 'true'
-              const c = normalizeHalfRate(settings[`${sec.key}Cgst`])
-              const sg = normalizeHalfRate(settings[`${sec.key}Sgst`])
+              const on = sec.key === 'food' ? settings[enabledKey] === 'true' : settings[enabledKey] !== 'false'
+              const { cgst: c, sgst: sg } = gstPairFromSettings(settings, sec.key)
               return (
                 <div key={sec.key} className="space-y-2 rounded-lg border p-3">
                   <div className="flex items-center justify-between gap-2">
@@ -345,6 +373,9 @@ export function SettingsTab({ refreshKey, onDataChanged }: TabProps) {
                     </div>
                   </div>
                   <GstPicker
+                    label="GST rate (CGST + SGST, always equal)"
+                    allowNone={false}
+                    presets={[5, 12, 18, 28]}
                     cgst={c}
                     sgst={sg}
                     disabled={!on}

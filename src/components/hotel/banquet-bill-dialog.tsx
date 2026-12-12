@@ -7,9 +7,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
-import { apiAs, formatINR } from '@/lib/hotel-utils'
+import { api, apiAs, formatINR } from '@/lib/hotel-utils'
 import { askAdminPin } from '@/lib/admin-pin'
-import { computeGst, splitGst } from '@/lib/gst'
+import { computeGst, gstPairFromSettings, splitGst } from '@/lib/gst'
 import { GstPicker } from './gst-picker'
 import { getCachedUser } from './user-context'
 import { toast } from '@/hooks/use-toast'
@@ -84,6 +84,14 @@ export function BanquetBillDialog({ open, onOpenChange, booking, existingBill, m
       setDiscount(String(booking.discount || 0))
       setCgst(2.5)
       setSgst(2.5)
+      // Default GST rate from Settings (Banquet Bill GST; off = estimate)
+      api<Record<string, string>>('/api/settings')
+        .then((s) => {
+          const pair = s?.banquetGstEnabled === 'false' ? { cgst: 0, sgst: 0 } : gstPairFromSettings(s || {}, 'banquet')
+          setCgst(pair.cgst)
+          setSgst(pair.sgst)
+        })
+        .catch(() => {})
       setDecorOn(booking.decorEnabled !== false)
       setNotes(booking.notes || '')
     }

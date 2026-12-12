@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { expenseHead } from '@/lib/restaurant-expense'
+import { splitGst } from '@/lib/gst'
 
 /**
  * Restaurant report for a date range:
@@ -16,7 +17,7 @@ export async function getRestaurantReport(from: Date, to: Date) {
   const [orders, income, expenses] = await Promise.all([
     prisma.foodOrder.findMany({
       where: { createdAt: { gte: from, lte: to } },
-      include: { items: true, room: true },
+      include: { items: true, room: true, booking: { select: { guest: { select: { name: true } } } } },
       orderBy: { createdAt: 'asc' },
     }),
     prisma.ledgerEntry.findMany({
@@ -85,9 +86,41 @@ export async function getRestaurantReport(from: Date, to: Date) {
     d.expenses = r2(d.expenses + e.amount)
   }
 
+  // GST report: every food bill charged with GST (CGST and SGST are equal halves)
+  const gstRows = live
+    .filter((o) => (o.taxAmount || 0) > 0)
+    .map((o) => {
+      const g = splitGst({ gstPercent: (o.cgstPercent || 0) + (o.sgstPercent || 0), cgstPercent: o.cgstPercent, sgstPercent: o.sgstPercent, actualGst: o.taxAmount })
+      return {
+        id: o.id,
+        date: o.createdAt.toISOString(),
+        ref: `Food #${o.id.slice(-5).toUpperCase()}`,
+        party: o.room ? `Room ${o.room.number}${o.booking?.guest?.name ? ` - ${o.booking.guest.name}` : ''}` : o.tableNo ? `Table ${o.tableNo}` : 'Counter',
+        status: o.status,
+        taxable: sub(o),
+        ratePercent: r2(g.cgstPercent + g.sgstPercent),
+        cgstPercent: g.cgstPercent,
+        sgstPercent: g.sgstPercent,
+        cgst: g.cgst,
+        sgst: g.sgst,
+        gst: r2(o.taxAmount || 0),
+        total: o.total,
+      }
+    })
+  const gstReport = {
+    rows: gstRows,
+    count: gstRows.length,
+    taxable: r2(gstRows.reduce((t, r) => t + r.taxable, 0)),
+    cgst: r2(gstRows.reduce((t, r) => t + r.cgst, 0)),
+    sgst: r2(gstRows.reduce((t, r) => t + r.sgst, 0)),
+    gst: r2(gstRows.reduce((t, r) => t + r.gst, 0)),
+    total: r2(gstRows.reduce((t, r) => t + r.total, 0)),
+  }
+
   return {
     sales,
     collected,
+    gstReport,
     topItems,
     expenses: expenses.map((e) => ({
       id: e.id,

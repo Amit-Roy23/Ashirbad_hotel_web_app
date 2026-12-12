@@ -18,6 +18,7 @@ import { InventoryTab } from '@/components/hotel/inventory-tab'
 import { AccountsTab } from '@/components/hotel/accounts-tab'
 import { GlobalSearch } from '@/components/hotel/global-search'
 import { AdminPinHost } from '@/components/hotel/admin-pin-host'
+import { WelcomeHost } from '@/components/hotel/welcome-host'
 import { LoginDialog } from '@/components/hotel/login-dialog'
 import { UserProvider, useUser } from '@/components/hotel/user-context'
 import { formatINR } from '@/lib/hotel-utils'
@@ -416,6 +417,7 @@ function Shell() {
       <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} onNavigate={onNavigate} />
       <LoginDialog open={loginOpen} onOpenChange={setLoginOpen} onLogin={login} />
       <AdminPinHost />
+      <WelcomeHost />
     </div>
   )
 }

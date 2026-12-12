@@ -43,6 +43,10 @@ import {
   InventoryError,
 } from '@/lib/inventory-service'
 import { getDayBook } from '@/lib/daybook'
+import { takeBillNumber } from '@/lib/bill-number'
+import { HandoverError, createHandover, getCashPosition, getGstSummary, getOutstanding } from '@/lib/accounts-summary'
+import { ExtraBillError, addExtraBillPayment, cancelExtraBill, createExtraBill, listExtraBills } from '@/lib/extra-bill-service'
+import { BillSplitError, createBillSplit, removeBillSplit } from '@/lib/bill-split-service'
 import { getRestaurantReport } from '@/lib/restaurant-report'
 import { RESTAURANT_EXPENSE_HEADS } from '@/lib/restaurant-expense'
 import {
@@ -55,7 +59,7 @@ import {
   periodLabel,
   StaffError,
 } from '@/lib/staff-service'
-import { isValidHalfRate, normalizeHalfRate, computeGst, billBalance, billReceived, splitGst } from '@/lib/gst'
+import { isValidHalfRate, gstPairError, gstPairFromSettings, computeGst, billBalance, billReceived, splitGst } from '@/lib/gst'
 import { bookingPaymentStatus } from '@/lib/hotel-utils'
 
 export const dynamic = 'force-dynamic'
@@ -266,6 +270,95 @@ function ensureSchema(): Promise<void> {
         CONSTRAINT "BillPayment_pkey" PRIMARY KEY ("id"),
         CONSTRAINT "BillPayment_billId_fkey" FOREIGN KEY ("billId") REFERENCES "Bill"("id") ON DELETE CASCADE ON UPDATE CASCADE
       )`,
+      `CREATE TABLE IF NOT EXISTS "ExtraBill" (
+        "id" TEXT NOT NULL,
+        "billNumber" TEXT NOT NULL,
+        "withGst" BOOLEAN NOT NULL DEFAULT false,
+        "customerName" TEXT NOT NULL,
+        "phone" TEXT, "address" TEXT, "company" TEXT, "gstin" TEXT, "roomNumber" TEXT, "bookingId" TEXT,
+        "items" TEXT NOT NULL,
+        "subtotal" DOUBLE PRECISION NOT NULL,
+        "discount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "cgstPercent" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "sgstPercent" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "gstAmount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "grandTotal" DOUBLE PRECISION NOT NULL,
+        "paid" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "status" TEXT NOT NULL DEFAULT 'ACTIVE',
+        "notes" TEXT, "createdBy" TEXT, "cancelledBy" TEXT, "cancelReason" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "ExtraBill_pkey" PRIMARY KEY ("id")
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "ExtraBill_billNumber_key" ON "ExtraBill"("billNumber")`,
+      `CREATE INDEX IF NOT EXISTS "ExtraBill_createdAt_idx" ON "ExtraBill"("createdAt")`,
+      `CREATE INDEX IF NOT EXISTS "ExtraBill_status_idx" ON "ExtraBill"("status")`,
+      `CREATE TABLE IF NOT EXISTS "ExtraBillPayment" (
+        "id" TEXT NOT NULL,
+        "extraBillId" TEXT NOT NULL,
+        "date" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "kind" TEXT NOT NULL,
+        "method" TEXT NOT NULL,
+        "amount" DOUBLE PRECISION NOT NULL,
+        "note" TEXT, "createdBy" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "ExtraBillPayment_pkey" PRIMARY KEY ("id"),
+        CONSTRAINT "ExtraBillPayment_extraBillId_fkey" FOREIGN KEY ("extraBillId") REFERENCES "ExtraBill"("id") ON DELETE CASCADE ON UPDATE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS "ExtraBillPayment_extraBillId_idx" ON "ExtraBillPayment"("extraBillId")`,
+      `CREATE INDEX IF NOT EXISTS "ExtraBillPayment_date_idx" ON "ExtraBillPayment"("date")`,
+      `CREATE TABLE IF NOT EXISTS "BillSplit" (
+        "id" TEXT NOT NULL,
+        "billId" TEXT NOT NULL,
+        "part" INTEGER NOT NULL,
+        "billNumber" TEXT NOT NULL,
+        "name" TEXT NOT NULL,
+        "phone" TEXT, "address" TEXT, "company" TEXT, "gstin" TEXT,
+        "description" TEXT NOT NULL,
+        "taxable" DOUBLE PRECISION NOT NULL,
+        "cgstPercent" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "sgstPercent" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "gstAmount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "total" DOUBLE PRECISION NOT NULL,
+        "createdBy" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "BillSplit_pkey" PRIMARY KEY ("id"),
+        CONSTRAINT "BillSplit_billId_fkey" FOREIGN KEY ("billId") REFERENCES "Bill"("id") ON DELETE CASCADE ON UPDATE CASCADE
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "BillSplit_billNumber_key" ON "BillSplit"("billNumber")`,
+      `CREATE INDEX IF NOT EXISTS "BillSplit_billId_idx" ON "BillSplit"("billId")`,
+      `CREATE TABLE IF NOT EXISTS "CashHandover" (
+        "id" TEXT NOT NULL,
+        "fromUser" TEXT NOT NULL,
+        "toUser" TEXT NOT NULL,
+        "periodStart" TIMESTAMP(3) NOT NULL,
+        "periodEnd" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "openingCash" DOUBLE PRECISION NOT NULL,
+        "cashIn" DOUBLE PRECISION NOT NULL,
+        "cashOut" DOUBLE PRECISION NOT NULL,
+        "expectedCash" DOUBLE PRECISION NOT NULL,
+        "countedCash" DOUBLE PRECISION NOT NULL,
+        "difference" DOUBLE PRECISION NOT NULL,
+        "note" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "CashHandover_pkey" PRIMARY KEY ("id")
+      )`,
+      `CREATE INDEX IF NOT EXISTS "CashHandover_createdAt_idx" ON "CashHandover"("createdAt")`,
+      `ALTER TABLE "MenuItem" ADD COLUMN IF NOT EXISTS "halfPrice" DOUBLE PRECISION`,
+      `ALTER TABLE "Bill" ADD COLUMN IF NOT EXISTS "invoiceCheckIn" TIMESTAMP(3)`,
+      `ALTER TABLE "Bill" ADD COLUMN IF NOT EXISTS "invoiceCheckOut" TIMESTAMP(3)`,
+      `CREATE TABLE IF NOT EXISTS "GuestDocument" (
+        "id" TEXT NOT NULL,
+        "bookingId" TEXT, "guestId" TEXT,
+        "label" TEXT NOT NULL DEFAULT 'ID',
+        "mime" TEXT NOT NULL DEFAULT 'image/jpeg',
+        "data" TEXT NOT NULL,
+        "createdBy" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "GuestDocument_pkey" PRIMARY KEY ("id")
+      )`,
+      `CREATE INDEX IF NOT EXISTS "GuestDocument_bookingId_idx" ON "GuestDocument"("bookingId")`,
+      `CREATE INDEX IF NOT EXISTS "GuestDocument_guestId_idx" ON "GuestDocument"("guestId")`,
       `CREATE INDEX IF NOT EXISTS "BillPayment_billId_idx" ON "BillPayment"("billId")`,
       `CREATE INDEX IF NOT EXISTS "BillPayment_date_idx" ON "BillPayment"("date")`,
       `ALTER TABLE "Staff" ADD COLUMN IF NOT EXISTS "payType" TEXT NOT NULL DEFAULT 'MONTHLY'`,
@@ -309,15 +402,69 @@ function ensureSchema(): Promise<void> {
   return schemaReady
 }
 
+// Every screen (bookings, guest history, search, reports) reads Booking.paymentStatus. Recompute it
+// from the money actually received, so it can never say Paid while the advance or bill is unpaid:
+//   with a bill   : the latest bill's balance (grand total − received − carried forward)
+//   without a bill: the advance against the booked stay
+let paymentSyncAt = 0
+async function syncBookingPaymentStatus() {
+  if (Date.now() - paymentSyncAt < 3000) return
+  paymentSyncAt = Date.now()
+  await prisma.$executeRawUnsafe(`
+    WITH latest AS (
+      SELECT DISTINCT ON (x."bookingId") x."bookingId",
+        x."advanceApplied" + x."payCash" + x."payUpi" + x."payCard" AS received,
+        x."grandTotal" - (x."advanceApplied" + x."payCash" + x."payUpi" + x."payCard") - COALESCE(x."carriedForward", 0) AS balance
+      FROM "Bill" x
+      ORDER BY x."bookingId", x."createdAt" DESC
+    ), calc AS (
+      SELECT b."id",
+        CASE
+          WHEN l."bookingId" IS NOT NULL THEN
+            CASE WHEN l.balance <= 0.01 THEN 'PAID' WHEN l.received > 0.01 THEN 'PARTIAL' ELSE 'UNPAID' END
+          WHEN b."advance" <= 0.01 THEN 'UNPAID'
+          WHEN b."ratePerDay" > 0 AND b."advance" >= b."ratePerDay" * GREATEST(b."days", 1) - 0.01 THEN 'PAID'
+          ELSE 'PARTIAL'
+        END AS status
+      FROM "Booking" b LEFT JOIN latest l ON l."bookingId" = b."id"
+    )
+    UPDATE "Booking" b SET "paymentStatus" = calc.status
+    FROM calc WHERE calc."id" = b."id" AND b."paymentStatus" IS DISTINCT FROM calc.status`)
+}
+
+/**
+ * A custom bill is one whose room amount, room description or room number was changed from the
+ * real stay. Comparisons ignore case and spacing so a re-typed but identical value is not "custom".
+ */
+function billIsCustom(b: {
+  billedRoomTotal: number
+  actualRoomTotal: number
+  roomDescription?: string | null
+  roomNumber?: string | null
+  invoiceCheckIn?: Date | null
+  invoiceCheckOut?: Date | null
+  booking: { room: { type?: string | null; number: string } }
+}) {
+  const norm = (v: string | null | undefined) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase()
+  const realType = norm(b.booking.room.type || 'Non-AC')
+  return (
+    Math.abs(b.billedRoomTotal - b.actualRoomTotal) > 0.01 ||
+    (!!norm(b.roomDescription) && norm(b.roomDescription) !== realType) ||
+    (!!norm(b.roomNumber) && norm(b.roomNumber) !== norm(b.booking.room.number)) ||
+    !!b.invoiceCheckIn ||
+    !!b.invoiceCheckOut
+  )
+}
+
 /** Lodging CGST / SGST defaults from Settings (0/0 when lodging GST is switched off) */
 function lodgingGstDefaults(settings: Record<string, string>) {
   if (settings.lodgingGstEnabled === 'false') return { cgst: 0, sgst: 0 }
-  return { cgst: normalizeHalfRate(settings.lodgingCgst), sgst: normalizeHalfRate(settings.lodgingSgst) }
+  return gstPairFromSettings(settings, 'lodging')
 }
 
 /** Food bill CGST / SGST from Settings (null when food GST is switched off) */
 function foodGstDefaults(settings: Record<string, string>) {
-  return { enabled: settings.foodGstEnabled === 'true', cgst: normalizeHalfRate(settings.foodCgst), sgst: normalizeHalfRate(settings.foodSgst) }
+  return { enabled: settings.foodGstEnabled === 'true', ...gstPairFromSettings(settings, 'food') }
 }
 
 /**
@@ -334,14 +481,14 @@ function resolveLodgingGst(
   if (given(cgstPercent) || given(sgstPercent)) {
     const c = given(cgstPercent) ? cgstPercent : current?.cgst ?? 0
     const s = given(sgstPercent) ? sgstPercent : current?.sgst ?? 0
-    if (!isValidHalfRate(c) || !isValidHalfRate(s)) return { error: 'CGST and SGST can each only be 0% or 2.5%' }
+    const err = gstPairError(c, s)
+    if (err) return { error: err }
     return { cgst: Number(c), sgst: Number(s) }
   }
   if (given(gstPercent)) {
-    const g = Number(gstPercent)
-    if (g === 0) return { cgst: 0, sgst: 0 }
-    if (g === 5) return { cgst: 2.5, sgst: 2.5 }
-    return { error: 'GST on lodging bills is CGST 2.5% + SGST 2.5% (or 0%)' }
+    const half = Math.round((Number(gstPercent) / 2) * 100) / 100
+    if (gstPairError(half, half)) return { error: 'Enter a GST rate from 0% to 40%' }
+    return { cgst: half, sgst: half }
   }
   return current || lodgingGstDefaults(settings)
 }
@@ -563,7 +710,8 @@ function deriveRoomStatus(
 ): string {
   if (bookings.some((b) => b.status === 'ACTIVE')) return 'OCCUPIED'
   if (currentStatus === 'MAINTENANCE') return 'MAINTENANCE'
-  if (bookings.some((b) => b.status === 'BOOKED' && istDateStr(b.checkIn) <= todayIST)) return 'BOOKED'
+  // Only a reservation due today holds the room; one from an earlier date that never arrived shows vacant
+  if (bookings.some((b) => b.status === 'BOOKED' && istDateStr(b.checkIn) === todayIST)) return 'BOOKED'
   return 'VACANT'
 }
 
@@ -698,23 +846,6 @@ function buildBillLedgerEntries(b: BillLedgerInput): Prisma.LedgerEntryCreateMan
  * Next bill number: GST bills use the invoice series (INV-0001…), bills without GST the estimate
  * series (EST-0001…). The counter is bumped in the same transaction, so two bills never share a number.
  */
-async function takeBillNumber(tx: Prisma.TransactionClient, withGst: boolean, settings: Record<string, string>) {
-  const key = withGst ? 'invoiceCounter' : 'estimateCounter'
-  const prefix = (withGst ? settings.invoicePrefix || 'INV' : settings.estimatePrefix || 'EST').trim() || (withGst ? 'INV' : 'EST')
-  const start = parseInt(settings[key]) || 1
-  await tx.setting.upsert({ where: { key }, update: {}, create: { key, value: String(start) } })
-  for (let guard = 0; guard < 1000; guard++) {
-    const rows = await tx.$queryRaw<{ value: string }[]>`
-      UPDATE "Setting" SET "value" = (COALESCE(NULLIF(regexp_replace("value", '[^0-9]', '', 'g'), '')::int, 1) + 1)::text
-      WHERE "key" = ${key} RETURNING "value"`
-    const n = (parseInt(rows[0]?.value) || 2) - 1
-    const number = `${prefix}-${String(n).padStart(4, '0')}`
-    // Skip numbers already used (e.g. after the counter was set back in Settings)
-    if (!(await tx.bill.findUnique({ where: { billNumber: number } }))) return number
-  }
-  throw new Error('Could not allocate a bill number')
-}
-
 // ============ ROOMS ============
 async function listRooms(req: NextRequest) {
   await refreshOperationalState()
@@ -931,7 +1062,7 @@ function attachGuestDueInfo(guest: any) {
           grandTotal: bill.grandTotal,
           paidTotal: totalPaid,
           balanceDue,
-          paymentStatus: b.paymentStatus || (totalPaid > 0 ? 'PARTIAL' : 'UNPAID'),
+          paymentStatus: totalPaid > 0.01 ? 'PARTIAL' : 'UNPAID',
           status: b.status,
           createdAt: bill.createdAt ? new Date(bill.createdAt).toISOString() : new Date().toISOString(),
         })
@@ -1294,6 +1425,14 @@ async function createBooking(body: Record<string, unknown>, user: RequestUser) {
   if (overlapping) {
     const fromStr = formatDate(overlapping.checkIn)
     const toStr = overlapping.checkOut ? formatDate(overlapping.checkOut) : 'open'
+    if (overlapping.status === 'BOOKED' && istDateStr(overlapping.checkIn) < istDateStr(new Date())) {
+      return NextResponse.json(
+        {
+          error: `Room ${room.number} has a booking for ${overlapping.guest.name} from ${fromStr} (not arrived yet). Check that guest in, or cancel the booking (Bookings / room details), then use the room.`,
+        },
+        { status: 400 }
+      )
+    }
     return NextResponse.json(
       {
         error: `Room ${room.number} is already reserved for ${overlapping.guest.name} from ${fromStr} to ${toStr}. Room is available before ${fromStr} or after ${toStr}.`,
@@ -1432,10 +1571,22 @@ async function updateBooking(body: Record<string, unknown>, user: RequestUser) {
       )
     }
 
-    // Early arrival: the stay (and the nights billed) starts now, not on the reserved date
+    // The stay (and the nights billed) starts when the guest actually arrives,
+    // not on the reserved date: early arrivals start now, and so do late ones
     const now = new Date()
     const isEarly = istDateStr(booking.checkIn) > istDateStr(now)
+    const isLate = istDateStr(booking.checkIn) < istDateStr(now)
     const stayData: { checkIn?: Date; days?: number } = {}
+    if (isLate) {
+      if (booking.checkOut && booking.checkOut.getTime() <= now.getTime()) {
+        return NextResponse.json(
+          { error: `This booking ended on ${formatDate(booking.checkOut)}. Change the check-out date (or cancel it) before checking in.` },
+          { status: 400 }
+        )
+      }
+      stayData.checkIn = now
+      if (booking.checkOut) stayData.days = calcNights(now, booking.checkOut)
+    }
     if (isEarly) {
       const others = await prisma.booking.findMany({
         where: { roomId: booking.roomId, status: 'BOOKED', id: { not: booking.id } },
@@ -1456,11 +1607,18 @@ async function updateBooking(body: Record<string, unknown>, user: RequestUser) {
       const b = await tx.booking.update({
         where: { id: String(id) },
         data: { status: 'ACTIVE', ...stayData },
+        include: { guest: true, room: true },
       })
       await syncRoomStatus(tx, booking.roomId)
       return b
     })
-    await logAudit('CHECKIN', 'Booking', booking.id, `Checked in: ${booking.guest.name} → Room ${booking.room.number}`, user)
+    await logAudit(
+      'CHECKIN',
+      'Booking',
+      booking.id,
+      `Checked in: ${booking.guest.name} → Room ${booking.room.number}${isLate ? ` (arrived late; booked for ${formatDate(booking.checkIn)})` : ''}`,
+      user
+    )
     return NextResponse.json(updated)
   }
 
@@ -2013,7 +2171,15 @@ async function createBill(body: Record<string, unknown>, user: RequestUser) {
   const isCustomRoomAmount = Math.abs(billedRoom - actualRoomTotal) > 0.01 || (billedRoomTotal !== undefined && parseFloat(String(billedRoomTotal)) > 0 && Math.abs(parseFloat(String(billedRoomTotal)) - actualRoomTotal) > 0.01)
   const isCustomDescription = cleanRoomDesc !== null && cleanRoomDesc !== '' && cleanRoomDesc !== realRoomType
   const isCustomRoomNumber = cleanRoomNumber !== null && cleanRoomNumber !== booking.room.number
-  const isCustom = isCustomRoomAmount || isCustomDescription || isCustomRoomNumber
+  const invTimes = parseInvoiceTimes(body)
+  if (typeof invTimes === 'string') return NextResponse.json({ error: invTimes }, { status: 400 })
+  const effIn = invTimes.checkIn || booking.checkIn
+  const effOut = invTimes.checkOut || booking.actualCheckOut || booking.checkOut
+  if (effIn && effOut && effOut.getTime() <= effIn.getTime()) {
+    return NextResponse.json({ error: 'Check-out time on the invoice must be after the check-in time' }, { status: 400 })
+  }
+  const isCustomTimes = !!invTimes.checkIn || !!invTimes.checkOut
+  const isCustom = isCustomRoomAmount || isCustomDescription || isCustomRoomNumber || isCustomTimes
 
   let approverUser: RequestUser | null = null
   if (isCustom || isWaivingOverstay) {
@@ -2136,6 +2302,8 @@ async function createBill(body: Record<string, unknown>, user: RequestUser) {
         billedRoomTotal: billedRoom,
         roomNumber: cleanRoomNumber || null,
         roomDescription: cleanRoomDesc || null,
+        invoiceCheckIn: invTimes.checkIn || null,
+        invoiceCheckOut: invTimes.checkOut || null,
         gstPercent: gstPct,
         cgstPercent: gstRates.cgst,
         sgstPercent: gstRates.sgst,
@@ -2509,11 +2677,26 @@ async function updateBill(body: Record<string, unknown>, user: RequestUser) {
     (payCard !== undefined && num(payCard) !== bill.payCard) ||
     (roomId !== undefined && String(roomId) !== bill.booking.roomId)
 
+  const invTimes = parseInvoiceTimes(body)
+  if (typeof invTimes === 'string') return NextResponse.json({ error: invTimes }, { status: 400 })
+  const newInvIn = invTimes.checkIn !== undefined ? invTimes.checkIn : bill.invoiceCheckIn
+  const newInvOut = invTimes.checkOut !== undefined ? invTimes.checkOut : bill.invoiceCheckOut
+  {
+    const effIn = newInvIn || bill.booking.checkIn
+    const effOut = newInvOut || bill.booking.actualCheckOut || bill.booking.checkOut
+    if (effIn && effOut && effOut.getTime() <= effIn.getTime()) {
+      return NextResponse.json({ error: 'Check-out time on the invoice must be after the check-in time' }, { status: 400 })
+    }
+  }
+  const timesChanged =
+    (newInvIn?.getTime() ?? null) !== (bill.invoiceCheckIn?.getTime() ?? null) || (newInvOut?.getTime() ?? null) !== (bill.invoiceCheckOut?.getTime() ?? null)
+
   // Custom bill check
   const isCustomRoomAmount = Math.abs(newBilledRoom - actualRoomTotal) > 0.01
   const isCustomDescription = newRoomDescription !== null && newRoomDescription !== '' && newRoomDescription !== realRoomType
   const isCustomRoomNumber = newRoomNumber !== null && newRoomNumber !== '' && newRoomNumber !== bill.booking.room.number
-  const isCustom = isCustomRoomAmount || isCustomDescription || isCustomRoomNumber
+  // Times only need approval when they are changed now (a bill already approved keeps its times)
+  const isCustom = isCustomRoomAmount || isCustomDescription || isCustomRoomNumber || (timesChanged && (!!newInvIn || !!newInvOut))
 
   if (isCustom) {
     if (!managerPin) {
@@ -2609,6 +2792,8 @@ async function updateBill(body: Record<string, unknown>, user: RequestUser) {
         billedRoomTotal: newBilledRoom,
         roomNumber: newRoomNumber,
         roomDescription: newRoomDescription,
+        invoiceCheckIn: newInvIn,
+        invoiceCheckOut: newInvOut,
         gstPercent: newGstPercent,
         cgstPercent: gstRates.cgst,
         sgstPercent: gstRates.sgst,
@@ -2736,19 +2921,48 @@ async function listMenu() {
   return NextResponse.json(items)
 }
 
+/**
+ * Check-in / check-out times to print on a custom invoice. undefined = not sent (keep as is),
+ * null = use the real stay times, a Date = the time to print; a string error when invalid.
+ */
+function parseInvoiceTimes(body: Record<string, unknown>): { checkIn?: Date | null; checkOut?: Date | null } | string {
+  const one = (v: unknown): Date | null | undefined | 'bad' => {
+    if (v === undefined) return undefined
+    if (v === null || v === '') return null
+    const d = new Date(String(v))
+    return isNaN(d.getTime()) ? 'bad' : d
+  }
+  const checkIn = one(body.invoiceCheckIn)
+  const checkOut = one(body.invoiceCheckOut)
+  if (checkIn === 'bad' || checkOut === 'bad') return 'Invalid check-in / check-out time on the invoice'
+  return { checkIn, checkOut }
+}
+
+/** Half-plate price: empty = no half plate; otherwise above 0 and below the full price */
+function parseHalfPrice(v: unknown, full: number): number | null | string {
+  if (v === undefined || v === null || v === '' || Number(v) === 0) return null
+  const h = Math.round(num(v) * 100) / 100
+  if (!(h > 0)) return 'Half plate price must be above 0'
+  if (h >= full) return 'Half plate price must be less than the full plate price'
+  return h
+}
+
 async function createMenuItem(body: Record<string, unknown>, user: RequestUser) {
   const { name, category, price } = body
   if (!name || !String(name).trim() || !(num(price) > 0)) {
     return NextResponse.json({ error: 'Name and a price above 0 are required' }, { status: 400 })
   }
+  const half = parseHalfPrice(body.halfPrice, num(price))
+  if (typeof half === 'string') return NextResponse.json({ error: half }, { status: 400 })
   const item = await prisma.menuItem.create({
     data: {
       name: String(name).trim(),
       category: category ? String(category) : 'Main Course',
       price: num(price),
+      halfPrice: half,
     },
   })
-  await logAudit('MENU_ADD', 'MenuItem', item.id, `Added menu item ${item.name} (${item.category}) ₹${item.price}`, user)
+  await logAudit('MENU_ADD', 'MenuItem', item.id, `Added menu item ${item.name} (${item.category}) ₹${item.price}${item.halfPrice ? `, half ₹${item.halfPrice}` : ''}`, user)
   return NextResponse.json(item)
 }
 
@@ -2759,9 +2973,16 @@ async function updateMenuItem(body: Record<string, unknown>, user: RequestUser) 
   if (!before) return NextResponse.json({ error: 'Menu item not found' }, { status: 404 })
   if (name !== undefined && !String(name).trim()) return NextResponse.json({ error: 'Item name is required' }, { status: 400 })
   if (price !== undefined && !(num(price) > 0)) return NextResponse.json({ error: 'Price must be above 0' }, { status: 400 })
+  let half: number | null | undefined
+  if (body.halfPrice !== undefined) {
+    const h = parseHalfPrice(body.halfPrice, price !== undefined ? num(price) : before.price)
+    if (typeof h === 'string') return NextResponse.json({ error: h }, { status: 400 })
+    half = h
+  }
   const item = await prisma.menuItem.update({
     where: { id: String(id) },
     data: {
+      ...(half !== undefined && { halfPrice: half }),
       ...(name !== undefined && { name: String(name).trim() }),
       ...(category !== undefined && { category: String(category) }),
       ...(price !== undefined && { price: num(price) }),
@@ -2772,6 +2993,7 @@ async function updateMenuItem(body: Record<string, unknown>, user: RequestUser) 
   if (before.name !== item.name) changes.push(`name ${before.name} → ${item.name}`)
   if (before.category !== item.category) changes.push(`category ${before.category} → ${item.category}`)
   if (before.price !== item.price) changes.push(`price ₹${before.price} → ₹${item.price}`)
+  if ((before.halfPrice || null) !== (item.halfPrice || null)) changes.push(`half plate ${before.halfPrice ? `₹${before.halfPrice}` : 'none'} → ${item.halfPrice ? `₹${item.halfPrice}` : 'none'}`)
   if (before.available !== item.available) changes.push(item.available ? 'available' : 'out of stock')
   if (changes.length) await logAudit('MENU_UPDATE', 'MenuItem', item.id, `Menu item ${item.name}: ${changes.join(', ')}`, user)
   return NextResponse.json(item)
@@ -2920,6 +3142,40 @@ async function createOrder(body: Record<string, unknown>, user: RequestUser) {
 
 async function updateOrder(body: Record<string, unknown>, user: RequestUser) {
   const { id, action, method } = body
+  // Switch food GST on or off for unsettled orders (e.g. orders taken before food GST was switched on)
+  if (action === 'gst') {
+    const ids = (Array.isArray(body.ids) ? body.ids : [id]).filter(Boolean).map(String)
+    if (ids.length === 0) return NextResponse.json({ error: 'No orders given' }, { status: 400 })
+    const on = body.gstEnabled === true
+    const foodGst = foodGstDefaults(await getSettingsMap())
+    if (on && foodGst.cgst + foodGst.sgst === 0) {
+      return NextResponse.json({ error: 'Food CGST and SGST are 0% in Settings. Set the food GST rates first.' }, { status: 400 })
+    }
+    const list = await prisma.foodOrder.findMany({ where: { id: { in: ids } }, include: { items: true, room: true } })
+    const locked = list.find((o) => o.status !== 'PENDING')
+    if (locked) {
+      return NextResponse.json({ error: `Order #${locked.id.slice(-4)} is already ${locked.status === 'ADDED_TO_BILL' ? 'on a bill' : locked.status.toLowerCase()}; its GST cannot change` }, { status: 400 })
+    }
+    const updated = await prisma.$transaction(
+      list.map((o) => {
+        const subtotal = Math.round(o.items.reduce((s, it) => s + it.price * it.quantity, 0) * 100) / 100 || (o.subtotal > 0 ? o.subtotal : o.total - (o.taxAmount || 0))
+        const tax = on ? computeGst(subtotal, foodGst.cgst, foodGst.sgst) : { total: 0 }
+        return prisma.foodOrder.update({
+          where: { id: o.id },
+          data: {
+            subtotal,
+            cgstPercent: on ? foodGst.cgst : 0,
+            sgstPercent: on ? foodGst.sgst : 0,
+            taxAmount: tax.total,
+            total: Math.round((subtotal + tax.total) * 100) / 100,
+          },
+          include: { items: true, room: true },
+        })
+      })
+    )
+    await logAudit('ORDER_GST', 'FoodOrder', ids.join(','), `Food GST ${on ? `on (CGST ${foodGst.cgst}% + SGST ${foodGst.sgst}%)` : 'off'} for ${ids.length} order(s)`, user)
+    return NextResponse.json(updated)
+  }
   const order = await prisma.foodOrder.findUnique({ where: { id: String(id) }, include: { items: true, room: true } })
   if (!order) return NextResponse.json({ error: 'Order not found' }, { status: 404 })
 
@@ -3258,6 +3514,9 @@ type LedgerLink =
 async function resolveLedgerLink(entry: { source: string; refId: string | null; category: string }): Promise<LedgerLink> {
   if (entry.source !== 'AUTO' || !entry.refId) return { kind: 'NONE' }
   const refId = entry.refId
+  if (await prisma.extraBillPayment.findUnique({ where: { id: refId } })) {
+    return { kind: 'LOCKED', reason: 'This is a payment on an extra bill. Change it from Billing → Extra Bills.' }
+  }
   const staffPayment = await prisma.staffPayment.findUnique({ where: { id: refId }, include: { staff: true } })
   // Salary rows carry the advance recovery and paid work days; change them where that is kept
   if (staffPayment) {
@@ -3536,12 +3795,24 @@ async function getSettings() {
 
 async function updateSettings(body: Record<string, unknown>, user: RequestUser) {
   const updates = (body || {}) as Record<string, unknown>
-  for (const k of ['lodgingCgst', 'lodgingSgst', 'foodCgst', 'foodSgst']) {
+  for (const k of ['lodgingCgst', 'lodgingSgst', 'foodCgst', 'foodSgst', 'banquetCgst', 'banquetSgst']) {
     if (updates[k] !== undefined && !isValidHalfRate(updates[k])) {
-      return NextResponse.json({ error: 'CGST and SGST can each only be 0% or 2.5%' }, { status: 400 })
+      return NextResponse.json({ error: 'CGST and SGST must each be between 0% and 20%' }, { status: 400 })
     }
   }
-  for (const k of ['lodgingGstEnabled', 'foodGstEnabled']) {
+  // CGST and SGST are always the same rate
+  for (const prefix of ['lodging', 'food', 'banquet']) {
+    const ck = `${prefix}Cgst`
+    const sk = `${prefix}Sgst`
+    if (updates[ck] === undefined && updates[sk] === undefined) continue
+    const cur = await getSettingsMap()
+    const c = updates[ck] ?? cur[ck] ?? 2.5
+    const s = updates[sk] ?? cur[sk] ?? 2.5
+    const err = gstPairError(c, s)
+    const title = prefix === 'food' ? 'Food' : prefix === 'banquet' ? 'Banquet' : 'Lodging'
+    if (err) return NextResponse.json({ error: `${title} GST: ${err}` }, { status: 400 })
+  }
+  for (const k of ['lodgingGstEnabled', 'foodGstEnabled', 'banquetGstEnabled']) {
     if (updates[k] !== undefined) updates[k] = String(updates[k]) === 'true' ? 'true' : 'false'
   }
   // Keep the legacy combined rate in step with the lodging CGST + SGST section
@@ -3550,8 +3821,8 @@ async function updateSettings(body: Record<string, unknown>, user: RequestUser) 
     const merged = { ...cur, ...Object.fromEntries(Object.entries(updates).map(([k, v]) => [k, String(v)])) }
     const d = lodgingGstDefaults(merged)
     updates.gstPercent = String(d.cgst + d.sgst)
-  } else if (updates.gstPercent !== undefined && ![0, 2.5, 5].includes(Number(updates.gstPercent))) {
-    return NextResponse.json({ error: 'GST is CGST + SGST: 0%, 2.5% or 5% in total' }, { status: 400 })
+  } else if (updates.gstPercent !== undefined && gstPairError(Number(updates.gstPercent) / 2, Number(updates.gstPercent) / 2)) {
+    return NextResponse.json({ error: 'GST rate must be from 0% to 40%' }, { status: 400 })
   }
   const updatedKeys: string[] = []
   for (const [key, value] of Object.entries(updates)) {
@@ -3951,16 +4222,12 @@ async function globalSearch(req: NextRequest) {
 async function getReports(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const today = new Date()
-  const defFrom = new Date(today.getFullYear(), today.getMonth(), 1)
-  const fromStr = searchParams.get('from') || defFrom.toISOString().slice(0, 10)
-  const toStr = searchParams.get('to') || today.toISOString().slice(0, 10)
-  const startLocal = new Date(fromStr + 'T00:00:00')
-  const startUtc = new Date(`${fromStr}T00:00:00.000Z`)
-  const start = isNaN(startLocal.getTime()) ? startUtc : (startLocal < startUtc ? startLocal : startUtc)
-
-  const endLocal = new Date(toStr + 'T23:59:59.999')
-  const endUtc = new Date(`${toStr}T23:59:59.999Z`)
-  const end = isNaN(endLocal.getTime()) ? endUtc : (endLocal > endUtc ? endLocal : endUtc)
+  // IST calendar days (the same day boundaries as Accounts / Day Book)
+  const todayIst = istDateStr(today)
+  const fromStr = searchParams.get('from') || `${todayIst.slice(0, 8)}01`
+  const toStr = searchParams.get('to') || todayIst
+  const start = makeIST(fromStr, '00:00')
+  const end = new Date(makeIST(toStr, '23:59:59').getTime() + 999)
 
   const [bills, orders, ledger, bookings, staffPays, rooms, activeBookings, outstandingBookings] = await Promise.all([
     prisma.bill.findMany({
@@ -4012,104 +4279,90 @@ async function getReports(req: NextRequest) {
     .filter((r) => r.balance > 0.01)
     .sort((a, b) => b.balance - a.balance)
 
-  // Day-wise collections (IST calendar day) so the Reports page can filter collections by a single day
-  type DayCollection = { date: string; cash: number; upi: number; card: number; bills: number; directFood: number; advances: number; total: number }
+  // Day-wise collections from the Day Book, so Reports and Accounts always show the same money in:
+  // every receipt (room bills, dues, advances, part payments, food, banquet, extra bills, other income)
+  type DayCollection = {
+    date: string
+    cash: number
+    upi: number
+    card: number
+    bank: number
+    bills: number
+    directFood: number
+    advances: number
+    banquet: number
+    extra: number
+    otherIncome: number
+    total: number
+  }
+  const book = await getDayBook(start, end)
   const daily = new Map<string, DayCollection>()
-  const dayRow = (d: Date) => {
-    const key = istDateStr(d)
+  for (const e of book.entries) {
+    if (e.direction !== 'IN') continue
+    const key = istDateStr(new Date(e.date))
     let row = daily.get(key)
     if (!row) {
-      row = { date: key, cash: 0, upi: 0, card: 0, bills: 0, directFood: 0, advances: 0, total: 0 }
+      row = { date: key, cash: 0, upi: 0, card: 0, bank: 0, bills: 0, directFood: 0, advances: 0, banquet: 0, extra: 0, otherIncome: 0, total: 0 }
       daily.set(key, row)
     }
-    return row
+    row.cash += e.cash + e.other
+    row.upi += e.upi
+    row.card += e.card
+    row.bank += e.bank
+    row.total += e.amount
+    if (e.source === 'ROOM_BILL' || e.source === 'DUE_COLLECTED' || e.source === 'BILL_CORRECTION') row.bills += e.amount
+    else if (e.source === 'RESTAURANT' || e.source === 'ROOM_FOOD') row.directFood += e.amount
+    else if (e.source === 'ROOM_ADVANCE' || e.source === 'PART_PAYMENT') row.advances += e.amount
+    else if (e.source === 'BANQUET_ADVANCE' || e.source === 'BANQUET_PAYMENT') row.banquet += e.amount
+    else if (e.source === 'EXTRA_BILL') row.extra += e.amount
+    else row.otherIncome += e.amount
   }
-  // Room bill payments on the day they were received (a due collected later counts on that day)
-  const billPays = await prisma.billPayment.findMany({ where: { date: { gte: start, lte: end } } })
-  for (const p of billPays) {
-    const row = dayRow(p.date)
-    row.cash += p.cash
-    row.upi += p.upi
-    row.card += p.card
-    row.bills += p.amount
-  }
-  for (const e of ledger) {
-    if (e.type !== 'INCOME' || e.category !== 'ADVANCE') continue
-    const row = dayRow(e.date)
-    if (e.method === 'CASH') row.cash += e.amount
-    else if (e.method === 'UPI') row.upi += e.amount
-    else if (e.method === 'CARD') row.card += e.amount
-    else row.cash += e.amount
-    row.advances += e.amount
-  }
-  const orderMethod = new Map<string, string>()
-  for (const e of ledger) {
-    if (e.category === 'FOOD' && e.refId) {
-      orderMethod.set(e.refId, e.method)
-    }
-  }
-  for (const o of orders) {
-    if (o.status !== 'PAID') continue
-    const row = dayRow(o.createdAt)
-    row.directFood += o.total
-    const m = (orderMethod.get(o.id) || 'CASH').toUpperCase()
-    if (m === 'UPI') row.upi += o.total
-    else if (m === 'CARD') row.card += o.total
-    else row.cash += o.total
-  }
+  const r2c = (n: number) => Math.round(n * 100) / 100
   const collectionsDaily = [...daily.values()]
     .filter((r) => r.date >= fromStr && r.date <= toStr)
-    .map((r) => {
-      const cash = Math.round(r.cash * 100) / 100
-      const upi = Math.round(r.upi * 100) / 100
-      const card = Math.round(r.card * 100) / 100
-      const billsTotal = Math.round(r.bills * 100) / 100
-      const directFood = Math.round(r.directFood * 100) / 100
-      const advances = Math.round(r.advances * 100) / 100
-      const total = Math.round((cash + upi + card) * 100) / 100
-      return {
-        ...r,
-        cash,
-        upi,
-        card,
-        bills: billsTotal,
-        directFood,
-        advances,
-        total,
-      }
-    })
+    .map((r) => ({
+      date: r.date,
+      cash: r2c(r.cash),
+      upi: r2c(r.upi),
+      card: r2c(r.card),
+      bank: r2c(r.bank),
+      bills: r2c(r.bills),
+      directFood: r2c(r.directFood),
+      advances: r2c(r.advances),
+      banquet: r2c(r.banquet),
+      extra: r2c(r.extra),
+      otherIncome: r2c(r.otherIncome),
+      total: r2c(r.total),
+    }))
     .sort((a, b) => b.date.localeCompare(a.date))
 
-  const totalCash = Math.round(collectionsDaily.reduce((s, r) => s + r.cash, 0) * 100) / 100
-  const totalUpi = Math.round(collectionsDaily.reduce((s, r) => s + r.upi, 0) * 100) / 100
-  const totalCard = Math.round(collectionsDaily.reduce((s, r) => s + r.card, 0) * 100) / 100
-  const totalBills = Math.round(collectionsDaily.reduce((s, r) => s + r.bills, 0) * 100) / 100
-  const totalDirectFood = Math.round(collectionsDaily.reduce((s, r) => s + r.directFood, 0) * 100) / 100
-  const totalAdvances = Math.round(collectionsDaily.reduce((s, r) => s + r.advances, 0) * 100) / 100
-  const totalCollections = Math.round((totalCash + totalUpi + totalCard) * 100) / 100
+  const sumCol = (k: keyof Omit<DayCollection, 'date'>) => r2c(collectionsDaily.reduce((s, r) => s + r[k], 0))
+  const totalCash = sumCol('cash')
+  const totalUpi = sumCol('upi')
+  const totalCard = sumCol('card')
+  const totalBank = sumCol('bank')
+  const totalBills = sumCol('bills')
+  const totalDirectFood = sumCol('directFood')
+  const totalAdvances = sumCol('advances')
+  const totalBanquet = sumCol('banquet')
+  const totalExtra = sumCol('extra')
+  const totalOtherIncome = sumCol('otherIncome')
+  const totalCollections = sumCol('total')
 
   const expenseByCategory: Record<string, number> = {}
   for (const e of ledger.filter((x) => x.type === 'EXPENSE')) {
     expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount
   }
 
-  const customBills = bills.filter(
-    (b) =>
-      Math.abs(b.billedRoomTotal - b.actualRoomTotal) > 0.01 ||
-      (!!b.roomDescription && b.roomDescription !== b.booking.room.type) ||
-      (!!b.roomNumber && b.roomNumber !== b.booking.room.number)
-  )
+  const customBills = bills.filter(billIsCustom)
 
   const gstBillsList = bills.filter(
     (b) => (b.actualGst !== undefined && b.actualGst > 0) || (b.gstPercent !== undefined && b.gstPercent > 0) || (b.internalGst !== undefined && b.internalGst > 0)
   )
 
   const gstRows = gstBillsList.map((b) => {
-    const isCustom =
-      Math.abs(b.billedRoomTotal - b.actualRoomTotal) > 0.01 ||
-      (!!b.roomDescription && b.roomDescription !== b.booking.room.type) ||
-      (!!b.roomNumber && b.roomNumber !== b.booking.room.number) ||
-      b.isCorporate
+    // A corporate guest's normal bill is not "custom": only a changed amount, room type or room number is
+    const isCustom = billIsCustom(b)
     const taxableAmount = Math.max(0, b.billedRoomTotal + (b.foodTotal || 0) + b.extraCharges - b.discount)
     const paid = billReceived(b)
     const balance = billBalance(b)
@@ -4196,6 +4449,10 @@ async function getReports(req: NextRequest) {
       bills: totalBills,
       directFood: totalDirectFood,
       advances: totalAdvances,
+      bank: totalBank,
+      banquet: totalBanquet,
+      extra: totalExtra,
+      otherIncome: totalOtherIncome,
       total: totalCollections,
     },
     collectionsDaily,
@@ -4232,7 +4489,7 @@ async function getReports(req: NextRequest) {
         internalGst: billInternal(b).gst,
         grandTotal: b.grandTotal,
         internalTotal: billInternal(b).total,
-        isCustom: Math.abs(b.billedRoomTotal - b.actualRoomTotal) > 0.01 || (!!b.roomDescription && b.roomDescription !== b.booking.room.type) || (!!b.roomNumber && b.roomNumber !== b.booking.room.number),
+        isCustom: billIsCustom(b),
         approvedBy: b.approvedBy,
       })),
     },
@@ -4327,13 +4584,14 @@ async function route(
 
   try {
     await ensureSchema()
+    if (method === 'GET') await syncBookingPaymentStatus()
     const res = await dispatch(req, method, url, body)
     res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0')
     res.headers.set('Pragma', 'no-cache')
     res.headers.set('Expires', '0')
     return res
   } catch (e) {
-    if (e instanceof BanquetError || e instanceof InventoryError || e instanceof StaffError) {
+    if (e instanceof BanquetError || e instanceof InventoryError || e instanceof StaffError || e instanceof ExtraBillError || e instanceof BillSplitError || e instanceof HandoverError) {
       return NextResponse.json({ error: e.message }, { status: 400, headers: { 'Cache-Control': 'no-store' } })
     }
     console.error(`API Error [${method} ${url.pathname}]:`, e)
@@ -4424,6 +4682,124 @@ async function dispatch(
       delete body.adminPin
       if (method === 'POST') return await createMenuItem(body, user)
       if (method === 'PATCH') return await updateMenuItem(body, user)
+      break
+    }
+    case 'accounts-summary': {
+      if (method !== 'GET') break
+      const today = istDateStr(new Date())
+      const from = url.searchParams.get('from') || today
+      const to = url.searchParams.get('to') || from
+      const [gst, outstanding] = await Promise.all([getGstSummary(makeIST(from, '00:00'), makeIST(to, '23:59:59')), getOutstanding()])
+      return NextResponse.json({ gst, outstanding })
+    }
+    case 'cash-handover': {
+      if (method === 'GET') {
+        const [position, history] = await Promise.all([getCashPosition(), prisma.cashHandover.findMany({ orderBy: { periodEnd: 'desc' }, take: 100 })])
+        return NextResponse.json({ position, history })
+      }
+      if (method === 'POST') {
+        const h = await createHandover(body, user.name || '')
+        await logAudit(
+          'CASH_HANDOVER',
+          'CashHandover',
+          h.id,
+          `${h.fromUser} handed over ₹${h.countedCash} cash to ${h.toUser} (expected ₹${h.expectedCash}${h.difference ? `, difference ₹${h.difference}` : ''})`,
+          user
+        )
+        return NextResponse.json(h)
+      }
+      break
+    }
+    case 'extra-bills': {
+      if (method === 'GET') {
+        const from = url.searchParams.get('from')
+        const to = url.searchParams.get('to')
+        return NextResponse.json(
+          await listExtraBills({ id: url.searchParams.get('id'), from: from ? makeIST(from, '00:00') : undefined, to: to ? makeIST(to, '23:59:59') : undefined })
+        )
+      }
+      if (method !== 'POST') break
+      if (body.action === 'payment') {
+        const b = await addExtraBillPayment(body, user)
+        await logAudit('EXTRA_BILL_PAYMENT', 'ExtraBill', b.id, `Received ₹${num(body.amount)} (${body.method || 'CASH'}) on extra bill ${b.billNumber} - ${b.customerName}`, user)
+        return NextResponse.json(b)
+      }
+      if (body.action === 'cancel') {
+        const admin = await verifyAdminAuth(req, body)
+        if (!admin.ok) return NextResponse.json({ error: 'Admin PIN is required to cancel a bill' }, { status: 403 })
+        const b = await cancelExtraBill(body, user)
+        await logAudit('EXTRA_BILL_CANCEL', 'ExtraBill', b.id, `Cancelled extra bill ${b.billNumber} - ${b.customerName}: ${body.reason}`, user)
+        return NextResponse.json(b)
+      }
+      const b = await createExtraBill(body, user)
+      await logAudit('EXTRA_BILL', 'ExtraBill', b.id, `Extra bill ${b.withGst ? b.billNumber : '(estimate)'} ₹${b.grandTotal} for ${b.customerName}${b.paid > 0 ? `, paid ₹${b.paid}` : ''}`, user)
+      return NextResponse.json(b)
+    }
+    case 'bill-splits': {
+      const billId = url.searchParams.get('billId') || String(body.billId || '')
+      if (method === 'GET') {
+        if (!billId) return NextResponse.json({ error: 'billId required' }, { status: 400 })
+        const bill = await prisma.bill.findUnique({
+          where: { id: billId },
+          include: { splits: { orderBy: { part: 'asc' } }, booking: { include: { guest: true, room: true } } },
+        })
+        if (!bill) return NextResponse.json({ error: 'Bill not found' }, { status: 404 })
+        return NextResponse.json(bill)
+      }
+      if (method === 'POST') {
+        const { bill, splits } = await createBillSplit(body, user)
+        await logAudit('BILL_SPLIT', 'Bill', bill.id, `Split bill ${bill.billNumber} into ${splits.length}: ${splits.map((x) => `${x.name} ₹${x.total}`).join(', ')}`, user)
+        return NextResponse.json(splits)
+      }
+      if (method === 'DELETE') {
+        const bill = await removeBillSplit(billId)
+        await logAudit('BILL_SPLIT_REMOVE', 'Bill', bill.id, `Removed the split of bill ${bill.billNumber}`, user)
+        return NextResponse.json({ success: true })
+      }
+      break
+    }
+    case 'guest-documents': {
+      if (method === 'GET') {
+        const bookingId = url.searchParams.get('bookingId')
+        const guestId = url.searchParams.get('guestId')
+        if (!bookingId && !guestId) return NextResponse.json({ error: 'bookingId or guestId required' }, { status: 400 })
+        const docs = await prisma.guestDocument.findMany({
+          where: bookingId ? { bookingId } : { guestId: String(guestId) },
+          orderBy: { createdAt: 'asc' },
+        })
+        return NextResponse.json(docs)
+      }
+      if (method === 'POST') {
+        const bookingId = String(body.bookingId || '')
+        const data = String(body.data || '')
+        const m = /^data:(image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/=]+$/.exec(data)
+        if (!bookingId) return NextResponse.json({ error: 'bookingId required' }, { status: 400 })
+        if (!m) return NextResponse.json({ error: 'Only JPEG, PNG or WEBP photos can be saved' }, { status: 400 })
+        if (data.length > 3_500_000) return NextResponse.json({ error: 'Photo is too large (max about 2.5 MB)' }, { status: 400 })
+        const booking = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, guestId: true, room: { select: { number: true } } } })
+        if (!booking) return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
+        const count = await prisma.guestDocument.count({ where: { bookingId } })
+        if (count >= 6) return NextResponse.json({ error: 'At most 6 ID photos per stay' }, { status: 400 })
+        const doc = await prisma.guestDocument.create({
+          data: {
+            bookingId,
+            guestId: booking.guestId,
+            label: String(body.label || 'ID proof').slice(0, 60),
+            mime: m[1],
+            data,
+            createdBy: user.name || null,
+          },
+        })
+        await logAudit('ID_SCAN', 'GuestDocument', doc.id, `ID photo saved for room ${booking.room?.number || ''}`, user)
+        return NextResponse.json({ id: doc.id, label: doc.label, createdAt: doc.createdAt })
+      }
+      if (method === 'DELETE') {
+        const id = url.searchParams.get('id') || String(body.id || '')
+        if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 })
+        await prisma.guestDocument.delete({ where: { id } })
+        await logAudit('ID_SCAN_DELETE', 'GuestDocument', id, 'ID photo removed', user)
+        return NextResponse.json({ success: true })
+      }
       break
     }
     case 'restaurant-report': {
@@ -4728,12 +5104,32 @@ async function dispatch(
         const id = String(body.id || url.searchParams.get('id') || '')
         if (!id) return NextResponse.json({ error: 'Booking ID is required' }, { status: 400 })
         if (body.action === 'cancel' || body.status === 'CANCELLED') {
+          const admin = await verifyAdminAuth(req, body)
+          if (!admin.ok) return NextResponse.json({ error: 'Admin PIN is required to cancel a banquet booking' }, { status: 403 })
           const b = await cancelBanquetBooking({ id, ...body as any }, user.name)
           await logAudit('BANQUET_CANCEL', 'BanquetBooking', id, `Cancelled banquet booking ${b.bookingNumber} (${b.customerName}). Reason: ${body.reason || 'Staff action'}`, user)
           return NextResponse.json(b)
         }
+        // Changing an advance already recorded (or taking money back) is an Admin action
+        const prev = await prisma.banquetBooking.findUnique({ where: { id }, select: { advancePaid: true } })
+        if (!prev) return NextResponse.json({ error: 'Banquet booking not found' }, { status: 404 })
+        const advanceChanged =
+          (body.advancePaid !== undefined && Math.abs(num(body.advancePaid) - Number(prev.advancePaid)) > 0.001) || num(body.advanceAddition) < 0
+        let approvedBy = ''
+        if (advanceChanged) {
+          const admin = await verifyAdminAuth(req, body)
+          if (!admin.ok) return NextResponse.json({ error: 'Admin PIN is required to change the advance' }, { status: 403 })
+          approvedBy = admin.adminUser?.name || ''
+        }
+        delete body.adminPin
         const b = await updateBanquetBooking(id, body as any, user.name)
-        await logAudit('BANQUET_UPDATE', 'BanquetBooking', id, `Updated banquet booking ${b.bookingNumber}`, user)
+        await logAudit(
+          'BANQUET_UPDATE',
+          'BanquetBooking',
+          id,
+          `Updated banquet booking ${b.bookingNumber}${advanceChanged ? `; advance ₹${Number(prev.advancePaid)} → ₹${Number(b.advancePaid)}${approvedBy ? ` (approved by ${approvedBy})` : ''}` : ''}`,
+          user
+        )
         return NextResponse.json(b)
       }
       if (method === 'DELETE') {

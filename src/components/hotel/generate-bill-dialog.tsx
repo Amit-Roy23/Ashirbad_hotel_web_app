@@ -13,11 +13,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Separator } from '@/components/ui/separator'
-import { api, apiAs, formatINR, formatDate } from '@/lib/hotel-utils'
-import { computeGst, normalizeHalfRate } from '@/lib/gst'
+import { api, apiAs, formatINR, formatDate, toLocalInput } from '@/lib/hotel-utils'
+import { computeGst, gstPairFromSettings } from '@/lib/gst'
 import { GstPicker } from './gst-picker'
 import { CompanyInput } from './company-input'
-import { triggerPrintFoodBill } from '@/lib/print-invoice'
+import { combineFoodOrders, triggerPrintFoodBill } from '@/lib/print-invoice'
 import { toast } from '@/hooks/use-toast'
 import { getCachedUser } from './user-context'
 import { Loader2, Info, ShieldCheck, Utensils, Printer, Receipt, ShoppingBag } from 'lucide-react'
@@ -46,6 +46,10 @@ interface OrderItem {
 interface FoodOrder {
   id: string
   bookingId?: string | null
+  subtotal?: number
+  taxAmount?: number
+  cgstPercent?: number
+  sgstPercent?: number
   total: number
   status: string
   notes?: string
@@ -122,6 +126,11 @@ export function GenerateBillDialog({
   const [customMode, setCustomMode] = useState(false)
   const [customTotal, setCustomTotal] = useState('')
   const [roomNumber, setRoomNumber] = useState('')
+  // Check-in / check-out time printed on a custom invoice (sent only when changed)
+  const [invIn, setInvIn] = useState('')
+  const [invOut, setInvOut] = useState('')
+  const [invInTouched, setInvInTouched] = useState(false)
+  const [invOutTouched, setInvOutTouched] = useState(false)
   const [roomDescription, setRoomDescription] = useState('')
   // GST is CGST + SGST, each 0% or 2.5% (defaults from Settings)
   const [cgst, setCgst] = useState(Number(defaultGstPercent) === 0 ? 0 : 2.5)
@@ -132,6 +141,7 @@ export function GenerateBillDialog({
   const [extraCharges, setExtraCharges] = useState('0')
   const [discount, setDiscount] = useState('0')
   const [includeFood, setIncludeFood] = useState(true)
+  const [foodGstBusy, setFoodGstBusy] = useState(false)
   const [foodOrdersList, setFoodOrdersList] = useState<FoodOrder[]>([])
   const [settings, setSettings] = useState<Record<string, string>>({})
   const [payCash, setPayCash] = useState('0')
@@ -153,6 +163,10 @@ export function GenerateBillDialog({
       setCustomTotal('')
       setRoomNumber(booking.room?.number || '')
       setRoomDescription(booking.room?.type || 'Non-AC')
+      setInvIn(toLocalInput(booking.checkIn))
+      setInvOut(toLocalInput(new Date()))
+      setInvInTouched(false)
+      setInvOutTouched(false)
       const half = Number(defaultGstPercent) === 0 ? 0 : 2.5
       setCgst(half)
       setSgst(half)
@@ -180,8 +194,9 @@ export function GenerateBillDialog({
         setSettings(sets)
         // Lodging CGST / SGST from Settings (0/0 when lodging GST is switched off)
         const off = sets.lodgingGstEnabled === 'false'
-        const c = off ? 0 : normalizeHalfRate(sets.lodgingCgst, half)
-        const sg = off ? 0 : normalizeHalfRate(sets.lodgingSgst, half)
+        const pair = gstPairFromSettings(sets, 'lodging', half)
+        const c = off ? 0 : pair.cgst
+        const sg = off ? 0 : pair.sgst
         setCgst(c)
         setSgst(sg)
         const due = Math.max(0, Number(guestInfo?.outstanding || 0))
@@ -213,6 +228,7 @@ export function GenerateBillDialog({
   }, [open, booking, defaultGstPercent])
 
   const num = (v: string) => parseFloat(v) || 0
+  const foodGstTotal = Math.round(foodOrdersList.reduce((s, o) => s + (o.taxAmount || 0), 0) * 100) / 100
 
   const calc = useMemo(() => {
     if (!booking) return null
@@ -271,6 +287,30 @@ export function GenerateBillDialog({
   // Payment values are maintained directly from user input or 1-click autoBalance actions
   // (Removed reactive useEffect that was forcefully overriding payCash on every calculation change)
 
+  // Food GST on / off for this guest's unsettled orders; the amount to collect moves by the GST difference
+  async function setFoodGst(on: boolean) {
+    if (foodOrdersList.length === 0) return
+    setFoodGstBusy(true)
+    try {
+      const updated = await apiAs<FoodOrder[]>('/api/orders', getCachedUser(), {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'gst', ids: foodOrdersList.map((o) => o.id), gstEnabled: on }),
+      })
+      const before = foodOrdersList.reduce((s, o) => s + o.total, 0)
+      const byId = new Map(updated.map((o) => [o.id, o]))
+      const next = foodOrdersList.map((o) => ({ ...o, ...(byId.get(o.id) || {}) }))
+      const after = next.reduce((s, o) => s + o.total, 0)
+      setFoodOrdersList(next)
+      if (includeFood && num(payUpi) === 0 && num(payCard) === 0) {
+        setPayCash((v) => String(Math.max(0, Math.round((num(v) + after - before) * 100) / 100)))
+      }
+    } catch (e) {
+      toast({ variant: 'destructive', title: 'Food GST not changed', description: e instanceof Error ? e.message : 'Try again' })
+    } finally {
+      setFoodGstBusy(false)
+    }
+  }
+
   function handlePrintFoodBill() {
     if (!booking) return
     const ordersToPrint = foodOrdersList.length > 0 ? foodOrdersList : []
@@ -284,17 +324,11 @@ export function GenerateBillDialog({
       return
     }
 
-    const allItems = ordersToPrint.flatMap((o) => o.items || [])
-    const aggregatedOrder: FoodOrder = {
-      id: ordersToPrint[0]?.id || `FOOD-ROOM-${booking.room?.number || '0'}`,
-      total: totalAmount > 0 ? totalAmount : 0,
-      status: 'COMPLETED',
-      items: allItems.length > 0 ? allItems : [{ id: '1', name: 'Room Service Dining', price: totalAmount, quantity: 1 }],
-      room: { id: booking.room?.id || '', number: booking.room?.number || '' },
-      createdAt: ordersToPrint[0]?.createdAt || new Date().toISOString(),
-      notes: ordersToPrint.map((o) => o.notes).filter(Boolean).join('; ') || undefined,
-    }
-
+    const aggregatedOrder = combineFoodOrders(ordersToPrint, {
+      roomId: booking.room?.id,
+      roomNumber: booking.room?.number,
+      guestName: booking.guest?.name,
+    })
     triggerPrintFoodBill(aggregatedOrder, settings)
   }
 
@@ -356,6 +390,8 @@ export function GenerateBillDialog({
           billedRoomTotal: customMode && num(customTotal) > 0 ? num(customTotal) : undefined,
           roomNumber: customMode && roomNumber.trim() ? roomNumber.trim() : undefined,
           roomDescription: customMode && roomDescription.trim() ? roomDescription.trim() : undefined,
+          invoiceCheckIn: customMode && invInTouched && invIn ? new Date(invIn).toISOString() : undefined,
+          invoiceCheckOut: customMode && invOutTouched && invOut ? new Date(invOut).toISOString() : undefined,
           cgstPercent: cgst,
           sgstPercent: sgst,
           extraCharges: num(extraCharges),
@@ -449,8 +485,40 @@ export function GenerateBillDialog({
                     />
                   </div>
                 </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="inv-in" className="text-xs font-semibold text-violet-800 dark:text-violet-200">
+                      Check-in time (on invoice)
+                    </Label>
+                    <Input
+                      id="inv-in"
+                      type="datetime-local"
+                      value={invIn}
+                      onChange={(e) => {
+                        setInvIn(e.target.value)
+                        setInvInTouched(true)
+                      }}
+                      className="h-9 text-xs bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="inv-out" className="text-xs font-semibold text-violet-800 dark:text-violet-200">
+                      Check-out time (on invoice)
+                    </Label>
+                    <Input
+                      id="inv-out"
+                      type="datetime-local"
+                      value={invOut}
+                      onChange={(e) => {
+                        setInvOut(e.target.value)
+                        setInvOutTouched(true)
+                      }}
+                      className="h-9 text-xs bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Internal revenue: <b>{formatINR(calc.internalTotal)}</b> (actual tariff + invoice GST)
+                  Internal revenue: <b>{formatINR(calc.internalTotal)}</b> (actual tariff + invoice GST). Times are only changed on the invoice, not on the stay.
                 </p>
 
                 <div className="space-y-1.5 pt-1">
@@ -529,7 +597,7 @@ export function GenerateBillDialog({
               )
             })()}
 
-            {/* GST is charged as CGST + SGST, each 0% or 2.5% */}
+            {/* GST rate: CGST and SGST are always equal halves */}
             <GstPicker
               cgst={cgst}
               sgst={sgst}
@@ -625,9 +693,28 @@ export function GenerateBillDialog({
                               ? order.items.map((it) => `${it.name} x${it.quantity}`).join(', ')
                               : `${order.items?.length || 1} item(s)`}
                           </div>
-                          <span className="font-mono font-medium ml-2">{formatINR(order.total)}</span>
+                          <span className="font-mono font-medium ml-2">
+                            {formatINR(order.total)}
+                            {(order.taxAmount || 0) > 0 && <span className="block text-[9px] text-muted-foreground">incl. GST {formatINR(order.taxAmount || 0)}</span>}
+                          </span>
                         </div>
                       ))}
+                      <div className="flex items-center justify-between border-t border-amber-500/20 pt-1">
+                        <span className="font-medium text-foreground">
+                          GST on food bill
+                          {foodGstTotal > 0 && <span className="font-normal text-muted-foreground"> · CGST + SGST {formatINR(foodGstTotal)}</span>}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          {foodGstBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                          <Switch
+                            checked={foodGstTotal > 0}
+                            disabled={foodGstBusy}
+                            onCheckedChange={(v) => setFoodGst(v)}
+                            className="scale-75"
+                            aria-label="GST on food bill"
+                          />
+                        </span>
+                      </div>
                       <p className="text-[10px] text-amber-700/80 dark:text-amber-400/80 italic pt-0.5">
                         * Food bill ({formatINR(calc.ordersSum)}) is settled at checkout. The final lodging bill invoice will show room stay charges only.
                       </p>

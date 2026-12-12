@@ -12,7 +12,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
-import { apiAs, formatINR, formatDateTime } from '@/lib/hotel-utils'
+import { apiAs, formatINR, formatDateTime, toLocalInput } from '@/lib/hotel-utils'
 import { computeGst, splitGst } from '@/lib/gst'
 import { GstPicker } from './gst-picker'
 import { CompanyInput } from './company-input'
@@ -27,6 +27,8 @@ export interface Bill {
   billedRoomTotal: number
   roomNumber?: string | null
   roomDescription?: string | null
+  invoiceCheckIn?: string | null
+  invoiceCheckOut?: string | null
   gstPercent: number
   actualGst: number
   internalGst?: number
@@ -49,6 +51,8 @@ export interface Bill {
   booking: {
     id: string
     checkIn: string
+    checkOut?: string | null
+    actualCheckOut?: string | null
     days: number
     ratePerDay: number
     advance: number
@@ -83,6 +87,9 @@ export function EditBillDialog({
   const [billedRoomTotal, setBilledRoomTotal] = useState('')
   const [roomNumber, setRoomNumber] = useState('')
   const [roomDescription, setRoomDescription] = useState('')
+  // Times printed on the invoice; blank = the real stay times
+  const [invIn, setInvIn] = useState('')
+  const [invOut, setInvOut] = useState('')
   const [cgst, setCgst] = useState(2.5)
   const [sgst, setSgst] = useState(2.5)
   const [extraCharges, setExtraCharges] = useState('0')
@@ -105,8 +112,10 @@ export function EditBillDialog({
       setRoomNumber(bill.roomNumber || bill.booking?.room?.number || '')
       setRoomDescription(bill.roomDescription || bill.booking?.room?.type || '')
       const split = splitGst(bill)
-      setCgst(split.cgstPercent === 0 || split.cgstPercent === 2.5 ? split.cgstPercent : 2.5)
-      setSgst(split.sgstPercent === 0 || split.sgstPercent === 2.5 ? split.sgstPercent : 2.5)
+      setCgst(split.cgstPercent)
+      setSgst(split.sgstPercent)
+      setInvIn(toLocalInput(bill.invoiceCheckIn || bill.booking?.checkIn))
+      setInvOut(toLocalInput(bill.invoiceCheckOut || bill.booking?.actualCheckOut || bill.booking?.checkOut))
       setExtraCharges(String(bill.extraCharges || 0))
       setDiscount(String(bill.discount || 0))
       setPayCash(String(bill.payCash || 0))
@@ -176,6 +185,10 @@ export function EditBillDialog({
 
   // Payment values are preserved from database or edited manually by user
 
+  const origIn = bill ? toLocalInput(bill.invoiceCheckIn || bill.booking?.checkIn) : ''
+  const origOut = bill ? toLocalInput(bill.invoiceCheckOut || bill.booking?.actualCheckOut || bill.booking?.checkOut) : ''
+  const timesChanged = !!bill && ((!!invIn && invIn !== origIn) || (!!invOut && invOut !== origOut))
+
   const isCustom = useMemo(() => {
     if (!bill || !calc) return false
     const realType = bill.booking?.room?.type || ''
@@ -183,8 +196,8 @@ export function EditBillDialog({
     const amountDiff = Math.abs(calc.customerAmount - bill.actualRoomTotal) > 0.01
     const descDiff = roomDescription.trim() !== '' && roomDescription.trim() !== realType
     const roomNoDiff = roomNumber.trim() !== '' && roomNumber.trim() !== realNumber
-    return amountDiff || descDiff || roomNoDiff
-  }, [bill, calc, roomDescription, roomNumber])
+    return amountDiff || descDiff || roomNoDiff || timesChanged
+  }, [bill, calc, roomDescription, roomNumber, timesChanged])
 
   const requiresPin = isFinalized || isCustom
 
@@ -234,6 +247,8 @@ export function EditBillDialog({
           billedRoomTotal: parsedCustomerAmount,
           roomNumber: roomNumber.trim() || undefined,
           roomDescription: roomDescription.trim() || undefined,
+          ...(invIn && invIn !== origIn ? { invoiceCheckIn: new Date(invIn).toISOString() } : {}),
+          ...(invOut && invOut !== origOut ? { invoiceCheckOut: new Date(invOut).toISOString() } : {}),
           cgstPercent: cgst,
           sgstPercent: sgst,
           extraCharges: num(extraCharges),
@@ -333,6 +348,16 @@ export function EditBillDialog({
                 />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="eb-in" className="text-xs font-semibold">Check-in time (on invoice)</Label>
+                <Input id="eb-in" type="datetime-local" value={invIn} onChange={(e) => setInvIn(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="eb-out" className="text-xs font-semibold">Check-out time (on invoice)</Label>
+                <Input id="eb-out" type="datetime-local" value={invOut} onChange={(e) => setInvOut(e.target.value)} />
+              </div>
+            </div>
             <p className="text-[11px] text-muted-foreground -mt-2">
               Internal revenue: {formatINR(calc.internalTotal)} (actual tariff + invoice GST)
             </p>
@@ -346,7 +371,7 @@ export function EditBillDialog({
               </div>
             )}
 
-            {/* GST is charged as CGST + SGST, each 0% or 2.5% */}
+            {/* GST rate: CGST and SGST are always equal halves */}
             <GstPicker
               cgst={cgst}
               sgst={sgst}

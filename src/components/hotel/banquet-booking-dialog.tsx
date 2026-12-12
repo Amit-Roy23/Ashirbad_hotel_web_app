@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { api, apiAs, formatINR, formatDate, todayStr, sanitizePhone, GovIdType, GOV_ID_TYPES, validateGovId, parseGovId } from '@/lib/hotel-utils'
+import { askAdminPin } from '@/lib/admin-pin'
 import { getCachedUser } from './user-context'
 import { toast } from '@/hooks/use-toast'
 import { BanquetHall, BanquetBooking } from '@/types/banquet'
@@ -305,9 +306,22 @@ export function BanquetBookingDialog({
     setBusy(true)
     try {
       if (isEditing && booking) {
+        // Changing an advance already recorded needs the Admin PIN
+        let adminPin: string | undefined
+        const cancelling = status === 'CANCELLED' && booking.status !== 'CANCELLED'
+        if (cancelling || Math.abs(numAdvance - Number(booking.advancePaid || 0)) > 0.001) {
+          const pin = await askAdminPin(
+            cancelling
+              ? 'Cancelling a banquet booking needs the Admin PIN.'
+              : `Advance changes from ₹${Number(booking.advancePaid || 0)} to ₹${numAdvance}. Enter the Admin PIN to approve.`
+          )
+          if (!pin) return
+          adminPin = pin
+        }
         const saved = await apiAs<BanquetBooking>('/api/banquet-bookings', getCachedUser(), {
           method: 'PATCH',
           body: JSON.stringify({
+            adminPin,
             id: booking.id,
             hallId,
             customerName,

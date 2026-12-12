@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { api, formatDate, formatDateTime, formatGovIdDisplay, formatINR } from '@/lib/hotel-utils'
 import { calcNights } from '@/lib/stay'
+import { IdPhotos } from './id-scan'
 
 export interface StayBooking {
   id: string
@@ -81,6 +82,7 @@ export function StayDetails({ booking }: { booking: StayBooking }) {
         {row('GSTIN', g.gst)}
         {row('Guests in room', booking.guestCount || 1)}
         {booking.notes && row('Notes', booking.notes)}
+        <IdPhotos bookingId={booking.id} />
       </div>
 
       <div className="space-y-1 rounded-lg bg-muted p-3">

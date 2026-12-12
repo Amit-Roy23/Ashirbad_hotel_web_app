@@ -18,7 +18,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api, apiAs, formatINR, formatDateTime, formatDate, exportCSV, printTableReport } from '@/lib/hotel-utils'
-import { computeGst, normalizeHalfRate, splitGst } from '@/lib/gst'
+import { computeGst, gstPairFromSettings, splitGst } from '@/lib/gst'
 import { triggerPrintFoodBill } from '@/lib/print-invoice'
 import { getCachedUser } from './user-context'
 import {
@@ -50,6 +50,8 @@ export interface MenuItem {
   name: string
   category: string
   price: number
+  /** Half-plate price (null = full plate only) */
+  halfPrice?: number | null
   available: boolean
   itemNumber?: number
 }
@@ -123,7 +125,8 @@ export function RestaurantTab({
   const [orderType, setOrderType] = useState<'ROOM' | 'DIRECT'>('ROOM')
   const [selectedBookingId, setSelectedBookingId] = useState('')
   const [orderNotes, setOrderNotes] = useState('')
-  const [cart, setCart] = useState<Record<string, { menuItemId: string; itemNumber: number; name: string; price: number; quantity: number }>>({})
+  // Cart key: menu item id (full plate) or `${id}~half` (half plate)
+  const [cart, setCart] = useState<Record<string, { menuItemId: string; itemNumber: number; name: string; price: number; quantity: number; half?: boolean }>>({})
   const [saving, setSaving] = useState(false)
   // Food bill GST on/off for this order (default from Settings)
   const [foodGstOn, setFoodGstOn] = useState<boolean | null>(null)
@@ -137,6 +140,7 @@ export function RestaurantTab({
   const [newName, setNewName] = useState('')
   const [newCategory, setNewCategory] = useState('Main Course')
   const [newPrice, setNewPrice] = useState('')
+  const [newHalfPrice, setNewHalfPrice] = useState('')
   const [adding, setAdding] = useState(false)
 
   const load = useCallback(async () => {
@@ -214,13 +218,13 @@ export function RestaurantTab({
     // Food GST applies to walk-in and room-service orders (room food is a separate fooding bill)
     const applies = on
     const tax = applies
-      ? computeGst(cartTotal, normalizeHalfRate(settings.foodCgst), normalizeHalfRate(settings.foodSgst))
+      ? computeGst(cartTotal, gstPairFromSettings(settings, 'food').cgst, gstPairFromSettings(settings, 'food').sgst)
       : { cgst: 0, sgst: 0, total: 0 }
     return {
       on,
       applies,
-      cgstPct: normalizeHalfRate(settings.foodCgst),
-      sgstPct: normalizeHalfRate(settings.foodSgst),
+      cgstPct: gstPairFromSettings(settings, 'food').cgst,
+      sgstPct: gstPairFromSettings(settings, 'food').sgst,
       ...tax,
       grand: Math.round((cartTotal + tax.total) * 100) / 100,
     }
@@ -232,23 +236,26 @@ export function RestaurantTab({
   )
 
   // Add item to cart by MenuItem object
-  function addToCart(item: MenuItem, qty = 1) {
+  function addToCart(item: MenuItem, qty = 1, half = false) {
     if (!item.available) return
+    if (half && !(item.halfPrice && item.halfPrice > 0)) return
     const num = item.itemNumber || 0
+    const key = half ? `${item.id}~half` : item.id
     setCart((prev) => {
-      const cur = prev[item.id]
+      const cur = prev[key]
       return {
         ...prev,
-        [item.id]: {
+        [key]: {
           menuItemId: item.id,
           itemNumber: num,
-          name: item.name,
-          price: item.price,
+          name: half ? `${item.name} (Half)` : item.name,
+          price: half ? Number(item.halfPrice) : item.price,
           quantity: (cur?.quantity || 0) + qty,
+          half,
         },
       }
     })
-    setLastAddedFeedback({ number: num, name: item.name })
+    setLastAddedFeedback({ number: num, name: half ? `${item.name} (Half)` : item.name })
     setTimeout(() => {
       setLastAddedFeedback((cur) => (cur?.number === num ? null : cur))
     }, 2000)
@@ -256,16 +263,17 @@ export function RestaurantTab({
   }
 
   // Remove item from cart
-  function removeFromCart(item: MenuItem) {
+  function removeFromCart(item: MenuItem, half = false) {
+    const key = half ? `${item.id}~half` : item.id
     setCart((prev) => {
-      const cur = prev[item.id]
+      const cur = prev[key]
       if (!cur) return prev
       if (cur.quantity <= 1) {
         const next = { ...prev }
-        delete next[item.id]
+        delete next[key]
         return next
       }
-      return { ...prev, [item.id]: { ...cur, quantity: cur.quantity - 1 } }
+      return { ...prev, [key]: { ...cur, quantity: cur.quantity - 1 } }
     })
   }
 
@@ -418,6 +426,11 @@ export function RestaurantTab({
       alert('Please enter a valid price greater than 0.')
       return
     }
+    const parsedHalf = newHalfPrice.trim() === '' ? 0 : parseFloat(newHalfPrice)
+    if (isNaN(parsedHalf) || parsedHalf < 0 || (parsedHalf > 0 && parsedHalf >= parsedPrice)) {
+      alert('Half plate price must be less than the full plate price (or leave it empty).')
+      return
+    }
 
     const pin = await askAdminPin(`Add menu item ${trimmedName} at ${formatINR(parsedPrice)}. Enter the Admin PIN.`)
     if (!pin) return
@@ -426,11 +439,12 @@ export function RestaurantTab({
       const createdItem = await apiAs<MenuItem>('/api/menu', getCachedUser(), {
         method: 'POST',
         adminPin: pin,
-        body: JSON.stringify({ name: trimmedName, category: newCategory, price: parsedPrice }),
+        body: JSON.stringify({ name: trimmedName, category: newCategory, price: parsedPrice, halfPrice: parsedHalf > 0 ? parsedHalf : null }),
       })
       setRawMenu((prev) => [...prev, createdItem])
       setNewName('')
       setNewPrice('')
+      setNewHalfPrice('')
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Failed to add menu item')
     } finally {
@@ -729,7 +743,26 @@ export function RestaurantTab({
                             </p>
                             <p className="mt-0.5 text-sm font-bold text-emerald-700 dark:text-emerald-400">
                               {formatINR(item.price)}
+                              {item.halfPrice ? <span className="ml-1 text-xs font-semibold text-muted-foreground">· Half {formatINR(item.halfPrice)}</span> : null}
                             </p>
+                            {item.available && item.halfPrice ? (
+                              <div className="mt-1 flex items-center gap-1">
+                                {(cart[`${item.id}~half`]?.quantity || 0) > 0 && (
+                                  <Button variant="outline" size="icon" className="h-6 w-6" aria-label={`Remove half ${item.name}`} onClick={() => removeFromCart(item, true)}>
+                                    <Minus className="h-3 w-3" />
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant={(cart[`${item.id}~half`]?.quantity || 0) > 0 ? 'default' : 'outline'}
+                                  className="h-6 gap-1 px-2 text-[11px] font-semibold"
+                                  onClick={() => addToCart(item, 1, true)}
+                                >
+                                  <Plus className="h-3 w-3" /> Half
+                                  {(cart[`${item.id}~half`]?.quantity || 0) > 0 && <span>× {cart[`${item.id}~half`]?.quantity}</span>}
+                                </Button>
+                              </div>
+                            ) : null}
                           </div>
 
                           {/* Order / Quantity Controls */}
@@ -866,8 +899,8 @@ export function RestaurantTab({
                   <div className="space-y-2">
                     <Label className="text-xs font-semibold text-muted-foreground">Order Items ({cartItemCount})</Label>
                     <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1 divide-y">
-                      {Object.values(cart).map((it) => (
-                        <div key={it.menuItemId} className="flex items-center justify-between pt-1.5 text-xs">
+                      {Object.entries(cart).map(([key, it]) => (
+                        <div key={key} className="flex items-center justify-between pt-1.5 text-xs">
                           <div className="min-w-0 flex-1 pr-2">
                             <div className="flex items-center gap-1.5 font-medium">
                               <span className="font-mono font-extrabold text-[11px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-1 rounded">
@@ -887,7 +920,7 @@ export function RestaurantTab({
                               className="h-6 w-6"
                               onClick={() => {
                                 const m = menuById.get(it.menuItemId)
-                                if (m) removeFromCart(m)
+                                if (m) removeFromCart(m, !!it.half)
                               }}
                             >
                               <Minus className="h-2.5 w-2.5" />
@@ -899,7 +932,7 @@ export function RestaurantTab({
                               className="h-6 w-6"
                               onClick={() => {
                                 const m = menuById.get(it.menuItemId)
-                                if (m) addToCart(m)
+                                if (m) addToCart(m, 1, !!it.half)
                               }}
                             >
                               <Plus className="h-2.5 w-2.5" />
@@ -1128,7 +1161,7 @@ export function RestaurantTab({
                   e.preventDefault()
                   addMenuItem()
                 }}
-                className="grid grid-cols-1 gap-2 sm:grid-cols-4"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-5"
               >
                 <Input placeholder="Item name" value={newName} onChange={(e) => setNewName(e.target.value)} />
                 <Select value={newCategory} onValueChange={setNewCategory}>
@@ -1143,7 +1176,8 @@ export function RestaurantTab({
                     ))}
                   </SelectContent>
                 </Select>
-                <Input type="number" placeholder="Price ₹" value={newPrice} onChange={(e) => setNewPrice(e.target.value)} />
+                <Input type="number" placeholder="Full plate ₹" aria-label="Full plate price" value={newPrice} onChange={(e) => setNewPrice(e.target.value)} />
+                <Input type="number" placeholder="Half plate ₹ (optional)" aria-label="Half plate price" value={newHalfPrice} onChange={(e) => setNewHalfPrice(e.target.value)} />
                 <Button type="submit" disabled={adding} className="bg-emerald-600 hover:bg-emerald-700 font-semibold">
                   {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />} Add Item
                 </Button>
@@ -1186,6 +1220,7 @@ export function RestaurantTab({
                             </div>
                             <p className="mt-0.5 pl-7 text-sm font-bold text-emerald-700 dark:text-emerald-400">
                               {formatINR(item.price)}
+                              {item.halfPrice ? <span className="ml-1 text-xs font-semibold text-muted-foreground">· Half {formatINR(item.halfPrice)}</span> : null}
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5">
@@ -1208,8 +1243,8 @@ export function RestaurantTab({
                               )}
                             </Button>
                             <Switch checked={item.available} onCheckedChange={() => toggleAvailability(item)} title="Toggle availability" />
-                            <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Edit ${item.name}`} onClick={() => setEditMenuItem(item)}>
-                              <Pencil className="h-3.5 w-3.5" />
+                            <Button variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={`Edit ${item.name}`} onClick={() => setEditMenuItem(item)}>
+                              <Pencil className="h-3 w-3" /> Edit
                             </Button>
                             <Button variant="ghost" size="icon" className="h-7 w-7 text-red-500" aria-label={`Delete ${item.name}`} onClick={() => deleteMenuItem(item)}>
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1247,7 +1282,7 @@ export function RestaurantTab({
                   {(settings.restaurantPhone || settings.hotelPhone) && (
                     <p className="text-xs text-muted-foreground">Ph: {settings.restaurantPhone || settings.hotelPhone}</p>
                   )}
-                  {(settings.restaurantGstin || settings.hotelGstin) && (
+                  {(printOrder.taxAmount || 0) > 0 && (settings.restaurantGstin || settings.hotelGstin) && (
                     <p className="text-xs text-muted-foreground">GSTIN: {settings.restaurantGstin || settings.hotelGstin}</p>
                   )}
                   {settings.restaurantFssai && (
@@ -1376,13 +1411,14 @@ export function RestaurantTab({
   )
 }
 
-const MENU_CATEGORIES = ['Breakfast', 'Rice & Bread', 'Main Course', 'Snacks', 'Beverages', 'Dessert']
+const MENU_CATEGORIES = ['Breakfast', 'Thali', 'Rice & Bread', 'Main Course', 'Snacks', 'Beverages', 'Dessert']
 
 /** Change a menu item's name, category or price (Admin PIN). Bills already made keep their old price. */
 function MenuItemEditDialog({ item, onClose, onSaved }: { item: MenuItem; onClose: () => void; onSaved: (m: MenuItem) => void }) {
   const [name, setName] = useState(item.name)
   const [category, setCategory] = useState(item.category)
   const [price, setPrice] = useState(String(item.price))
+  const [halfPrice, setHalfPrice] = useState(item.halfPrice ? String(item.halfPrice) : '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -1390,6 +1426,9 @@ function MenuItemEditDialog({ item, onClose, onSaved }: { item: MenuItem; onClos
     const p = parseFloat(price)
     if (!name.trim()) return setError('Enter the item name')
     if (!(p > 0)) return setError('Enter a price above 0')
+    const h = halfPrice.trim() === '' ? 0 : parseFloat(halfPrice)
+    if (isNaN(h) || h < 0) return setError('Enter a valid half plate price (or leave it empty)')
+    if (h > 0 && h >= p) return setError('Half plate price must be less than the full plate price')
     const pin = await askAdminPin(`Change menu item ${item.name}${p !== item.price ? `: price ${formatINR(item.price)} → ${formatINR(p)}` : ''}. Enter the Admin PIN.`)
     if (!pin) return
     setSaving(true)
@@ -1398,7 +1437,7 @@ function MenuItemEditDialog({ item, onClose, onSaved }: { item: MenuItem; onClos
       const updated = await apiAs<MenuItem>('/api/menu', getCachedUser(), {
         method: 'PATCH',
         adminPin: pin,
-        body: JSON.stringify({ id: item.id, name: name.trim(), category, price: p }),
+        body: JSON.stringify({ id: item.id, name: name.trim(), category, price: p, halfPrice: h > 0 ? h : null }),
       })
       onSaved(updated)
     } catch (e) {
@@ -1437,9 +1476,13 @@ function MenuItemEditDialog({ item, onClose, onSaved }: { item: MenuItem; onClos
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="mi-price">Price (₹)</Label>
+              <Label htmlFor="mi-price">Full plate (₹)</Label>
               <Input id="mi-price" type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
             </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mi-half">Half plate (₹) - leave empty if not sold as half</Label>
+            <Input id="mi-half" type="number" min="0" value={halfPrice} onChange={(e) => setHalfPrice(e.target.value)} />
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-700" disabled={saving} onClick={save}>

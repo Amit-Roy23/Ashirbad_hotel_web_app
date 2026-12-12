@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { TableControls, usePagination } from './table-controls'
+import { AccountsOverview } from './accounts-overview'
 import { api, addDays, exportCSV, formatDate, formatDateTime, formatINR, matchesSearch, printTableReport, todayStr } from '@/lib/hotel-utils'
 import { ArrowDownLeft, ArrowUpRight, Loader2, Scale, Wallet } from 'lucide-react'
 
@@ -19,6 +20,7 @@ type Source =
   | 'RESTAURANT'
   | 'BANQUET_ADVANCE'
   | 'BANQUET_PAYMENT'
+  | 'EXTRA_BILL'
   | 'OTHER_INCOME'
   | 'EXPENSE'
   | 'SALARY'
@@ -72,6 +74,7 @@ const SOURCE_LABEL: Record<Source, string> = {
   RESTAURANT: 'Restaurant',
   BANQUET_ADVANCE: 'Banquet advance',
   BANQUET_PAYMENT: 'Banquet payment',
+  EXTRA_BILL: 'Extra bill',
   OTHER_INCOME: 'Other income',
   EXPENSE: 'Expense',
   SALARY: 'Salary',
@@ -102,17 +105,21 @@ export function AccountsTab({ refreshKey }: TabProps) {
   const [from, setFrom] = useState(todayStr())
   const [to, setTo] = useState(todayStr())
   const [book, setBook] = useState<DayBook | null>(null)
-  const [loading, setLoading] = useState(true)
+  // Which period the shown Day Book belongs to; while it differs from the chosen one, we are loading
+  const [loadedKey, setLoadedKey] = useState('')
+  const wantKey = `${from}|${to || from}|${refreshKey}`
+  const loading = loadedKey !== wantKey
   const [search, setSearch] = useState('')
   const [direction, setDirection] = useState('ALL')
   const [source, setSource] = useState('ALL')
 
   useEffect(() => {
     let alive = true
+    const key = `${from}|${to || from}|${refreshKey}`
     api<DayBook>(`/api/daybook?from=${from}&to=${to || from}`)
       .then((d) => alive && setBook(d))
       .catch(() => {})
-      .finally(() => alive && setLoading(false))
+      .finally(() => alive && setLoadedKey(key))
     return () => {
       alive = false
     }
@@ -151,6 +158,29 @@ export function AccountsTab({ refreshKey }: TabProps) {
       e.by || '',
     ])
 
+  // Picking a "from" after "to" (or a "to" before "from") shows just that one day
+  function pickFrom(v: string) {
+    if (!v) return
+    setFrom(v)
+    if (!to || v > to) setTo(v)
+  }
+  function pickTo(v: string) {
+    if (!v) return
+    setTo(v)
+    if (!from || v < from) setFrom(v)
+  }
+  const t0 = todayStr()
+  const activePeriod =
+    from === t0 && to === t0
+      ? 'TODAY'
+      : from === addDays(-1, t0) && to === addDays(-1, t0)
+        ? 'YESTERDAY'
+        : from === addDays(-6, t0) && to === t0
+          ? 'WEEK'
+          : from === `${t0.slice(0, 8)}01` && to === t0
+            ? 'MONTH'
+            : ''
+
   function setPeriod(p: string) {
     const t = todayStr()
     if (p === 'TODAY') [setFrom, setTo].forEach((f) => f(t))
@@ -183,6 +213,10 @@ export function AccountsTab({ refreshKey }: TabProps) {
           <p className="text-xs text-muted-foreground">
             Every payment received and paid out, on the day it happened. Dues collected later count on the day they are paid.
           </p>
+          <p className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-400" data-testid="accounts-period">
+            Showing: {period}
+            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Loading" />}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[
@@ -191,13 +225,13 @@ export function AccountsTab({ refreshKey }: TabProps) {
             ['WEEK', 'Last 7 days'],
             ['MONTH', 'This month'],
           ].map(([k, label]) => (
-            <Button key={k} size="sm" variant="outline" className="h-8 text-xs" onClick={() => setPeriod(k)}>
+            <Button key={k} size="sm" variant={activePeriod === k ? 'default' : 'outline'} aria-pressed={activePeriod === k} className="h-8 text-xs" onClick={() => setPeriod(k)}>
               {label}
             </Button>
           ))}
-          <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="From date" />
+          <Input type="date" value={from} max={todayStr()} onChange={(e) => pickFrom(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="From date" />
           <span className="text-xs text-muted-foreground">to</span>
-          <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="To date" />
+          <Input type="date" value={to} max={todayStr()} onChange={(e) => pickTo(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="To date" />
         </div>
       </div>
 
@@ -252,6 +286,8 @@ export function AccountsTab({ refreshKey }: TabProps) {
           </CardContent>
         </Card>
       </div>
+
+      <AccountsOverview from={from} to={to || from} entries={book?.entries || []} refreshKey={refreshKey} />
 
       {(book?.days.length || 0) > 1 && (
         <div className="rounded-lg border">
