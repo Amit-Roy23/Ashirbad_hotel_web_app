@@ -38,7 +38,7 @@ import { toast } from '@/hooks/use-toast'
 import { BanquetHall, BanquetBooking, BanquetBill, BanquetStats } from '@/types/banquet'
 import { BanquetBookingDialog } from './banquet-booking-dialog'
 import { BanquetBillDialog } from './banquet-bill-dialog'
-import { triggerPrintBanquetInvoice, triggerPrintBanquetAdvanceReceipt } from '@/lib/print-banquet-invoice'
+import { triggerPrintBanquetInvoice, triggerPrintBanquetAdvanceReceipt, triggerPrintBanquetCancellationReceipt } from '@/lib/print-banquet-invoice'
 import {
   PartyPopper,
   CalendarDays,
@@ -222,7 +222,7 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
     setCancelBusy(true)
     setCancelError('')
     try {
-      await apiAs('/api/banquet-bookings', getCachedUser(), {
+      const cancelled = await apiAs<BanquetBooking>('/api/banquet-bookings', getCachedUser(), {
         method: 'POST',
         adminPin: cancelPin.trim(),
         body: JSON.stringify({
@@ -240,7 +240,8 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
         description: `Booking ${cancelTargetBooking.bookingNumber} (${cancelTargetBooking.customerName}) has been cancelled and hall slot freed.`,
       })
       setCancelTargetBooking(null)
-      setViewBooking(null)
+      // Open the cancelled booking so the cancellation receipt can be printed right away
+      setViewBooking(cancelled && cancelled.id ? cancelled : null)
       loadData()
       onDataChanged()
     } catch (err) {
@@ -793,19 +794,41 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
                       </TableCell>
                       <TableCell className="text-center">
                         <div className="flex items-center justify-center gap-1">
-                          <Button
-                            size="sm"
-                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1 px-2"
-                            disabled={b.status === 'COMPLETED' || b.status === 'CANCELLED'}
-                            onClick={() => {
-                              setBillingBooking(b)
-                              setEditingBill(null)
-                              setBillDialogOpen(true)
-                            }}
-                            title={b.status === 'COMPLETED' ? 'Already invoiced — see Billing & Invoices' : b.status === 'CANCELLED' ? 'Booking is cancelled' : 'Generate Final Bill'}
-                          >
-                            <Receipt className="h-3 w-3" /> Bill
-                          </Button>
+                          {b.status === 'CANCELLED' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs gap-1 px-2 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/30"
+                              onClick={() => triggerPrintBanquetCancellationReceipt(b)}
+                              title="Print Cancellation Receipt (advance, refund, amount kept)"
+                            >
+                              <Receipt className="h-3 w-3" /> Receipt
+                            </Button>
+                          ) : billOf(b) ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs gap-1 px-2"
+                              onClick={() => triggerPrintBanquetInvoice(billOf(b))}
+                              title={`Print Invoice ${billOf(b)!.billNumber}`}
+                            >
+                              <Printer className="h-3 w-3" /> Invoice
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1 px-2"
+                              disabled={b.status === 'COMPLETED'}
+                              onClick={() => {
+                                setBillingBooking(b)
+                                setEditingBill(null)
+                                setBillDialogOpen(true)
+                              }}
+                              title={b.status === 'COMPLETED' ? 'Already invoiced — see Billing & Invoices' : 'Generate Final Bill'}
+                            >
+                              <Receipt className="h-3 w-3" /> Bill
+                            </Button>
+                          )}
                           <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => setViewBooking(b)} title="Booking Details">
                             <Eye className="h-3.5 w-3.5" />
                           </Button>
@@ -1373,7 +1396,7 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
                     </div>
                   </div>
 
-                  <BanquetPaymentHistory bookingId={b.id} refreshKey={refreshKey + bills.length + Math.round(b.advancePaid)} />
+                  <BanquetPaymentHistory bookingId={b.id} cancelled={b.status === 'CANCELLED'} refreshKey={refreshKey + bills.length + Math.round(b.advancePaid)} />
 
                   {b.notes && (
                     <div className="rounded-lg border bg-muted/30 p-3 text-xs">
@@ -1383,6 +1406,21 @@ export function BanquetTab({ refreshKey, onDataChanged, initialFilter }: Banquet
                   )}
 
                   <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
+                    {b.status === 'CANCELLED' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/30"
+                        onClick={() => triggerPrintBanquetCancellationReceipt(b)}
+                      >
+                        <Receipt className="h-4 w-4" /> Cancellation Receipt
+                      </Button>
+                    )}
+                    {billOf(b) && (
+                      <Button size="sm" variant="outline" className="gap-1.5" onClick={() => triggerPrintBanquetInvoice(billOf(b))}>
+                        <Printer className="h-4 w-4" /> Print Invoice
+                      </Button>
+                    )}
                     {!justBooked && (
                       <Button size="sm" variant="outline" className="gap-1.5" onClick={() => triggerPrintBanquetAdvanceReceipt(b)}>
                         <Printer className="h-4 w-4" /> Advance Receipt

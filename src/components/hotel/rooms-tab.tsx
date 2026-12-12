@@ -28,6 +28,7 @@ import { PrintableInvoice } from './printable-invoice'
 import { triggerPrintInvoice, triggerPrintAdvanceReceipt } from '@/lib/print-invoice'
 import { BookingDialog } from './booking-dialog'
 import { StayDetails, type StayBooking } from './stay-details'
+import { ROOM_TYPE_NAMES, bedsForType } from '@/lib/room-types'
 import { EditRoomDialog } from './edit-room-dialog'
 import { RoomStatusBadge } from './status-badge'
 import { TableControls } from './table-controls'
@@ -99,17 +100,7 @@ interface Room {
   bookings: Booking[]
 }
 
-const TYPES = [
-  'Single Bed',
-  'Single Bed (AC)',
-  'Single Bed (Non-Attached)',
-  'Double Bed',
-  'Double Bed (AC)',
-  'Double Bed (Non-Attached)',
-  'Triple Bed',
-  'Triple Bed (AC)',
-  'Six Bed',
-]
+const TYPES = ROOM_TYPE_NAMES
 
 /** Ground floor first, then 1, 2, 3 ... */
 function compareFloors(a: string, b: string) {
@@ -151,7 +142,7 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
   const [newFloor, setNewFloor] = useState('1')
   const [newType, setNewType] = useState(TYPES[0])
   const [newRate, setNewRate] = useState('800')
-  const [newCapacity, setNewCapacity] = useState('2')
+  const [newCapacity, setNewCapacity] = useState(String(bedsForType(TYPES[0]) || 1))
   const [addAdminPin, setAddAdminPin] = useState('')
   const [addError, setAddError] = useState('')
   const [editRoom, setEditRoom] = useState<Room | null>(null)
@@ -974,6 +965,29 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
                             <span className="text-muted-foreground">Check-Out: </span>
                             <span className="font-semibold">{formatDate(opState.nextFutureBooking?.checkOut)}</span>
                           </div>
+                          <div>
+                            <span className="text-muted-foreground">Guests: </span>
+                            <span className="font-semibold">{opState.nextFutureBooking?.guestCount || 1}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">Rate: </span>
+                            <span className="font-semibold">
+                              {formatINR(opState.nextFutureBooking?.ratePerDay ?? currentRoom.rate)}/night
+                              {opState.nextFutureBooking?.days ? ` × ${opState.nextFutureBooking.days}` : ''}
+                            </span>
+                          </div>
+                          {opState.nextFutureBooking?.guest?.company && (
+                            <div className="col-span-2">
+                              <span className="text-muted-foreground">Company: </span>
+                              <span className="font-semibold">{opState.nextFutureBooking.guest.company}</span>
+                            </div>
+                          )}
+                          {opState.nextFutureBooking?.guest?.gst && (
+                            <div className="col-span-2">
+                              <span className="text-muted-foreground">GSTIN: </span>
+                              <span className="font-semibold">{opState.nextFutureBooking.guest.gst}</span>
+                            </div>
+                          )}
                         </div>
                         <div className="flex gap-2 pt-1">
                           <Button
@@ -1503,7 +1517,14 @@ export function RoomsTab({ refreshKey, onDataChanged, initialFilter, onNavigate 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1.5">
                 <Label>Type</Label>
-                <Select value={newType} onValueChange={setNewType}>
+                <Select
+                  value={newType}
+                  onValueChange={(v) => {
+                    setNewType(v)
+                    const beds = bedsForType(v)
+                    if (beds) setNewCapacity(String(beds))
+                  }}
+                >
                   <SelectTrigger aria-label="Type">
                     <SelectValue />
                   </SelectTrigger>

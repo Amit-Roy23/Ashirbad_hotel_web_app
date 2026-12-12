@@ -340,6 +340,14 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
 
   async function handleSaveEdit() {
     if (!editModalBooking) return
+    if (editPhone.replace(/\D/g, '').length !== 10) {
+      toast({ variant: 'destructive', title: 'Phone number required', description: 'Enter the guest\'s 10-digit mobile number.' })
+      return
+    }
+    if (!editName.trim()) {
+      toast({ variant: 'destructive', title: 'Name required', description: 'Enter the guest name.' })
+      return
+    }
     setSavingEdit(true)
     try {
       await apiAs('/api/bookings', getCachedUser(), {
@@ -652,6 +660,14 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                         >
                           <Wallet className="h-3 w-3" /> Receive Part Payment
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="col-span-2 h-7 gap-1 px-2 text-xs w-full justify-center text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                          onClick={() => setViewDetailsBooking(b)}
+                        >
+                          <Eye className="h-3 w-3" /> Details
+                        </Button>
                       </div>
                     )}
                     {b.status === 'BOOKED' && (
@@ -691,6 +707,14 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                           onClick={() => openCancelDialog(b)}
                         >
                           <XCircle className="h-3 w-3" /> Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="col-span-2 h-7 gap-1 px-2 text-xs w-full justify-center text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                          onClick={() => setViewDetailsBooking(b)}
+                        >
+                          <Eye className="h-3 w-3" /> Details
                         </Button>
                       </div>
                     )}
@@ -933,7 +957,7 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="edit-phone" className="text-xs">Phone Number</Label>
-                  <Input id="edit-phone" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} className="h-9 text-xs" />
+                  <Input id="edit-phone" type="tel" inputMode="numeric" required value={editPhone} onChange={(e) => setEditPhone(e.target.value.replace(/\D/g, '').slice(0, 10))} className="h-9 text-xs" />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="edit-rate" className="text-xs">Rate / Night (₹)</Label>
@@ -1146,6 +1170,8 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                   <div>Total Est. Room Charge: <span className="font-medium text-foreground">{formatINR(viewDetailsBooking.ratePerDay * viewDetailsBooking.days)}</span></div>
                   <div>Advance Paid: <span className={`font-semibold ${(viewDetailsBooking.advance || 0) > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{(viewDetailsBooking.advance || 0) > 0 ? formatINR(viewDetailsBooking.advance || 0) : 'Not paid yet'}</span></div>
                   <div>Payment: <span className="font-semibold text-foreground">{{ PAID: 'Fully paid', PARTIAL: 'Partly paid', UNPAID: 'Nothing paid yet' }[bookingPaymentStatus(viewDetailsBooking)]}</span></div>
+                  <div>Guests: <span className="font-medium text-foreground">{viewDetailsBooking.guestCount || 1}</span></div>
+                  <div>Balance (room): <span className="font-medium text-foreground">{formatINR(Math.max(0, viewDetailsBooking.ratePerDay * viewDetailsBooking.days - (viewDetailsBooking.advance || 0)))}</span></div>
                   <div>Corporate Booking: <span className="font-medium text-foreground">{viewDetailsBooking.isCorporate ? 'Yes' : 'No'}</span></div>
                   <div>Booking Created: <span className="font-medium text-foreground">{formatDateTime(viewDetailsBooking.createdAt)}</span></div>
                 </div>
