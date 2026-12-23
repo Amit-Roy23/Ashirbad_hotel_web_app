@@ -24,6 +24,7 @@ import { api, apiAs, formatINR, formatDate, formatDateTime, getRoomOperationalSt
 import { nextAutoExtensionAt } from '@/lib/stay'
 import { welcomeFromBooking } from '@/lib/welcome'
 import { getCachedUser } from './user-context'
+import { checkInBooking } from '@/lib/id-prompt'
 import { runWithAdminPin } from '@/lib/admin-pin'
 import { toast } from '@/hooks/use-toast'
 import {
@@ -843,12 +844,7 @@ export function Dashboard({ refreshKey, onDataChanged, onNavigate }: DashboardPr
                             try {
                               const bookingId = opState.todayBooking.id
                               // Guests with dues from earlier stays need the Admin PIN to check in
-                              const res = await runWithAdminPin((adminPin) =>
-                                apiAs<{ error?: string }>('/api/bookings', getCachedUser(), {
-                                  method: 'PATCH',
-                                  body: JSON.stringify({ id: bookingId, action: 'checkin', adminPin }),
-                                })
-                              )
+                              const res = await checkInBooking<{ error?: string }>(bookingId, getCachedUser())
                               if (res === null) return
                               if (res && res.error) {
                                 toast({ variant: 'destructive', title: 'Check-In Failed', description: res.error })

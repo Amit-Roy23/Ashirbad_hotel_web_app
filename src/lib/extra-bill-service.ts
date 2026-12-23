@@ -28,6 +28,9 @@ export interface ExtraBillItem {
   qty: number
   rate: number
   amount: number
+  /** Set on a charge added after the bill was made */
+  addedAt?: string
+  addedBy?: string | null
 }
 
 type User = { name?: string | null }
@@ -160,6 +163,42 @@ export async function addExtraBillPayment(data: Record<string, unknown>, user: U
     if (amount > balance + 0.01) throw new ExtraBillError(`Only ₹${balance.toFixed(2)} is due on this bill`)
     await recordPayment(tx, bill, method, amount, 'PAYMENT', text(data.note), user)
     return tx.extraBill.update({ where: { id }, data: { paid: r2(bill.paid + amount) } })
+  })
+}
+
+/**
+ * Add more charges to a bill already made (e.g. more laundry the next day). The bill total is worked
+ * out again with the bill's own discount and GST rates. Money taken with it is recorded as a payment
+ * now (ledger INCOME on today, so it shows in Accounts); the rest stays due on the bill.
+ */
+export async function addExtraBillCharge(data: Record<string, unknown>, user: User) {
+  const id = text(data.id)
+  if (!id) throw new ExtraBillError('Bill id required')
+  const added = parseItems(data.items).map((it) => ({ ...it, addedAt: new Date().toISOString(), addedBy: user.name || null }))
+  const pays = payments(data)
+  const payNow = r2(pays.reduce((s, p) => s + p.amount, 0))
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "ExtraBill" WHERE "id" = ${id} FOR UPDATE`
+    const bill = await tx.extraBill.findUnique({ where: { id } })
+    if (!bill) throw new ExtraBillError('Extra bill not found')
+    if (bill.status === 'CANCELLED') throw new ExtraBillError('This bill is cancelled')
+    let old: ExtraBillItem[] = []
+    try {
+      old = JSON.parse(bill.items)
+    } catch {
+      old = []
+    }
+    const items = [...old, ...added]
+    if (items.length > 40) throw new ExtraBillError('At most 40 items on one bill')
+    const t = extraBillTotals(items, bill.discount, bill.cgstPercent, bill.sgstPercent)
+    const balance = r2(t.grandTotal - bill.paid)
+    if (payNow > balance + 0.01) throw new ExtraBillError(`Payment ${payNow} is more than the new balance ${balance}`)
+    const updated = await tx.extraBill.update({
+      where: { id },
+      data: { items: JSON.stringify(items), subtotal: t.subtotal, gstAmount: t.gstAmount, grandTotal: t.grandTotal, paid: r2(bill.paid + payNow) },
+    })
+    for (const p of pays) await recordPayment(tx, bill, p.method, p.amount, 'PAYMENT', 'With added charge', user)
+    return { bill: updated, addedTotal: r2(t.grandTotal - bill.grandTotal), paidNow: payNow }
   })
 }
 

@@ -2,55 +2,8 @@ import { api, formatINR, formatDate, formatDateTime } from '@/lib/hotel-utils'
 import { billBalance, splitGst } from '@/lib/gst'
 import { requestAdminApproval } from '@/lib/admin-pin'
 
-export async function triggerPrintInvoice(bill: any, settings: Record<string, string> = {}) {
-  if (!bill) return
-  // A bill with balance due can only be printed with Admin approval
-  const due = billBalance(bill)
-  if (due > 0.01) {
-    const ok = await requestAdminApproval(
-      `Printed bill ${bill.billNumber || ''} with ₹${due.toFixed(2)} balance due`,
-      `Bill ${bill.billNumber || ''} has ₹${due.toFixed(2)} balance due. Enter the Admin PIN to print it.`
-    )
-    if (!ok) return
-  }
-
-  const hotelName = settings.hotelName || 'Ashirbad Lodge'
-  const hotelAddress = settings.hotelAddress || 'Station Road, Kolkata'
-  const hotelPhone = settings.hotelPhone || '+91 90000 00000'
-  const hotelGstin = settings.hotelGstin || ''
-
-  // Date-wise history of every payment on this bill (advance, part payments, checkout, dues collected)
-  let history: BillPaymentHistory | null = null
-  if (bill.id) {
-    try {
-      history = await api<BillPaymentHistory>(`/api/bills?paymentsFor=${encodeURIComponent(bill.id)}`)
-    } catch {
-      history = null
-    }
-  }
-
-  const guest = bill.booking?.guest
-  const room = bill.booking?.room
-  const roomNo = bill.roomNumber || room?.number || 'N/A'
-  const roomDesc = bill.roomDescription || room?.type || ''
-  const corporateName = bill.corporateName || guest?.company
-  const gstNumber = bill.gstNumber || guest?.gst
-
-  const subtotal = Math.max(0, (bill.billedRoomTotal || 0) + (bill.foodTotal || 0) + (bill.extraCharges || 0) - (bill.discount || 0))
-  const gst = splitGst(bill)
-  // GST on: tax invoice copy with GSTIN and CGST / SGST. GST off: an estimate copy without them
-  const isGstCopy = Number(bill.actualGst || 0) > 0
-  const previousDue = Number(bill.previousDue || 0)
-  const guestAddress = guest?.address || ''
-  const roomRatePerNight = bill.days > 0 ? Math.round((bill.billedRoomTotal / bill.days) * 100) / 100 : bill.billedRoomTotal
-
-  const html = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${Number(bill.actualGst || 0) > 0 ? `Invoice ${bill.billNumber}` : 'Estimate'} - ${hotelName}</title>
-  <style>
+/** Page styles of the main room bill; extra bills print with the same look */
+export const BILL_CSS = `
     @page {
       size: A4 portrait;
       margin: 0mm;
@@ -150,7 +103,58 @@ export async function triggerPrintInvoice(bill: any, settings: Record<string, st
       font-size: 11px;
       color: #6b7280;
     }
-  </style>
+`
+
+export async function triggerPrintInvoice(bill: any, settings: Record<string, string> = {}) {
+  if (!bill) return
+  // A bill with balance due can only be printed with Admin approval
+  const due = billBalance(bill)
+  if (due > 0.01) {
+    const ok = await requestAdminApproval(
+      `Printed bill ${bill.billNumber || ''} with ₹${due.toFixed(2)} balance due`,
+      `Bill ${bill.billNumber || ''} has ₹${due.toFixed(2)} balance due. Enter the Admin PIN to print it.`
+    )
+    if (!ok) return
+  }
+
+  const hotelName = settings.hotelName || 'Ashirbad Lodge'
+  const hotelAddress = settings.hotelAddress || 'Station Road, Kolkata'
+  const hotelPhone = settings.hotelPhone || '+91 90000 00000'
+  const hotelGstin = settings.hotelGstin || ''
+
+  // Date-wise history of every payment on this bill (advance, part payments, checkout, dues collected)
+  let history: BillPaymentHistory | null = null
+  if (bill.id) {
+    try {
+      history = await api<BillPaymentHistory>(`/api/bills?paymentsFor=${encodeURIComponent(bill.id)}`)
+    } catch {
+      history = null
+    }
+  }
+
+  const guest = bill.booking?.guest
+  const room = bill.booking?.room
+  const roomNo = bill.roomNumber || room?.number || 'N/A'
+  const roomDesc = bill.roomDescription || room?.type || ''
+  const corporateName = bill.corporateName || guest?.company
+  const gstNumber = bill.gstNumber || guest?.gst
+
+  const subtotal = Math.max(0, (bill.billedRoomTotal || 0) + (bill.foodTotal || 0) + (bill.extraCharges || 0) - (bill.discount || 0))
+  const gst = splitGst(bill)
+  // GST on: tax invoice copy with GSTIN and CGST / SGST. GST off: an estimate copy without them
+  const isGstCopy = Number(bill.actualGst || 0) > 0
+  const previousDue = Number(bill.previousDue || 0)
+  const guestAddress = guest?.address || ''
+  const roomRatePerNight = bill.days > 0 ? Math.round((bill.billedRoomTotal / bill.days) * 100) / 100 : bill.billedRoomTotal
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${Number(bill.actualGst || 0) > 0 ? `Invoice ${bill.billNumber}` : 'Estimate'} - ${hotelName}</title>
+  <style>
+${BILL_CSS}  </style>
 </head>
 <body>
   <div class="invoice-card">

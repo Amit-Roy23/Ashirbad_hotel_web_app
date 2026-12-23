@@ -130,7 +130,7 @@ export function BanquetBookingDialog({
   const [foodRatePerPlate, setFoodRatePerPlate] = useState('650')
   const [foodPackageName, setFoodPackageName] = useState('Standard Buffet')
   const [decorCharges, setDecorCharges] = useState('10000')
-  const [decorOn, setDecorOn] = useState(true)
+  const [decorOn, setDecorOn] = useState(false)
   const [extraCharges, setExtraCharges] = useState('0')
   const [discount, setDiscount] = useState('0')
   const [advancePaid, setAdvancePaid] = useState('10000')
@@ -214,7 +214,7 @@ export function BanquetBookingDialog({
       setFoodRatePerPlate('650')
       setFoodPackageName('Royal Buffet')
       setDecorCharges('10000')
-      setDecorOn(true)
+      setDecorOn(false) // new bookings start with decor, AV & discount switched off
       setExtraCharges('0')
       setDiscount('0')
       setAdvancePaid('10000')

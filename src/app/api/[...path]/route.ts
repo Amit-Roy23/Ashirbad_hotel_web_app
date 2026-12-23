@@ -45,7 +45,7 @@ import {
 import { getDayBook } from '@/lib/daybook'
 import { takeBillNumber } from '@/lib/bill-number'
 import { HandoverError, createHandover, getCashPosition, getGstSummary, getOutstanding } from '@/lib/accounts-summary'
-import { ExtraBillError, addExtraBillPayment, cancelExtraBill, createExtraBill, listExtraBills } from '@/lib/extra-bill-service'
+import { ExtraBillError, addExtraBillCharge, addExtraBillPayment, cancelExtraBill, createExtraBill, listExtraBills } from '@/lib/extra-bill-service'
 import { BillSplitError, createBillSplit, removeBillSplit } from '@/lib/bill-split-service'
 import { getRestaurantReport } from '@/lib/restaurant-report'
 import { RESTAURANT_EXPENSE_HEADS } from '@/lib/restaurant-expense'
@@ -60,7 +60,7 @@ import {
   StaffError,
 } from '@/lib/staff-service'
 import { isValidHalfRate, gstPairError, gstPairFromSettings, computeGst, billBalance, billReceived, splitGst } from '@/lib/gst'
-import { bookingPaymentStatus } from '@/lib/hotel-utils'
+import { bookingPaymentStatus, parseGovId, validateGovId } from '@/lib/hotel-utils'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -1293,7 +1293,7 @@ async function listBookings(req: NextRequest) {
 async function createBooking(body: Record<string, unknown>, user: RequestUser) {
   const {
     roomId, phone, name, company, gst, address, idProof, checkIn, checkOut, checkOutTime,
-    guestCount, advance, advanceMethod, isCorporate, notes, bookingType, status: reqStatus,
+    guestCount, advance, advanceMethod, isCorporate, notes, bookingType, status: reqStatus, ratePerDay: reqRate,
   } = body
   if (!roomId || !phone || !name) {
     return NextResponse.json({ error: 'Room, phone and name are required' }, { status: 400 })
@@ -1308,6 +1308,15 @@ async function createBooking(body: Record<string, unknown>, user: RequestUser) {
   const parsedGuestCount = parseInt(String(guestCount)) || 1
   const room = await prisma.room.findUnique({ where: { id: String(roomId) } })
   if (!room) return NextResponse.json({ error: 'Room not found' }, { status: 404 })
+  // The room's listed rate unless a different price was agreed with the guest at booking time
+  let rate = room.rate
+  if (reqRate !== undefined && reqRate !== null && String(reqRate).trim() !== '') {
+    const r = Math.round(num(reqRate) * 100) / 100
+    if (!(r > 0) || r > 1000000) {
+      return NextResponse.json({ error: 'Room price per night must be more than ₹0' }, { status: 400 })
+    }
+    rate = r
+  }
   const maxGuests = maxGuestsFor(room.capacity)
   if (parsedGuestCount < 1 || parsedGuestCount > maxGuests) {
     return NextResponse.json(
@@ -1474,10 +1483,10 @@ async function createBooking(body: Record<string, unknown>, user: RequestUser) {
         autoExtendedDays: 0,
         days,
         guestCount: parsedGuestCount,
-        ratePerDay: room.rate,
+        ratePerDay: rate,
         status: isAdvanceBooking ? 'BOOKED' : 'ACTIVE',
         // Nothing paid = UNPAID; an advance = PARTIAL; advance covering the stay = PAID
-        paymentStatus: bookingPaymentStatus({ advance: adv, ratePerDay: room.rate, days }),
+        paymentStatus: bookingPaymentStatus({ advance: adv, ratePerDay: rate, days }),
         advance: adv,
         isCorporate: !!isCorporate,
         notes: notes ? String(notes) : null,
@@ -1520,7 +1529,7 @@ async function createBooking(body: Record<string, unknown>, user: RequestUser) {
     'BOOKING_CREATE',
     'Booking',
     booking.id,
-    `${isAdvanceBooking ? 'Advance booking' : 'Check-in'}: ${name} → Room ${room.number}, ${days} night(s) @ ₹${room.rate}${adv > 0 ? `, advance ₹${adv}` : ''}`,
+    `${isAdvanceBooking ? 'Advance booking' : 'Check-in'}: ${name} → Room ${room.number}, ${days} night(s) @ ₹${rate}${rate !== room.rate ? ` (listed ₹${room.rate})` : ''}${adv > 0 ? `, advance ₹${adv}` : ''}`,
     user
   )
   return NextResponse.json(booking)
@@ -1535,6 +1544,20 @@ async function updateBooking(body: Record<string, unknown>, user: RequestUser) {
   if (action === 'checkin') {
     if (booking.status !== 'BOOKED') {
       return NextResponse.json({ error: 'Only booked reservations can be checked in' }, { status: 400 })
+    }
+    // An advance booking may be made without ID, but the guest must give one to check in
+    let arrivalIdProof: string | null = null
+    if (body.idProof) {
+      const parsed = parseGovId(String(body.idProof))
+      const check = validateGovId(parsed.idType, parsed.idNumber)
+      if (!check.valid) return NextResponse.json({ error: check.error || 'Invalid ID proof' }, { status: 400 })
+      arrivalIdProof = check.formatted
+    }
+    if (!arrivalIdProof && !(booking.guest.idProof || '').trim()) {
+      return NextResponse.json(
+        { error: `ID proof of ${booking.guest.name} is needed to check in (not taken at booking).`, code: 'ID_REQUIRED' },
+        { status: 400 }
+      )
     }
     const due = await guestOutstanding(booking.guestId)
     if (due.total > 0.01) {
@@ -1604,6 +1627,7 @@ async function updateBooking(body: Record<string, unknown>, user: RequestUser) {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (arrivalIdProof) await tx.guest.update({ where: { id: booking.guestId }, data: { idProof: arrivalIdProof } })
       const b = await tx.booking.update({
         where: { id: String(id) },
         data: { status: 'ACTIVE', ...stayData },
@@ -4723,6 +4747,17 @@ async function dispatch(
         const b = await addExtraBillPayment(body, user)
         await logAudit('EXTRA_BILL_PAYMENT', 'ExtraBill', b.id, `Received ₹${num(body.amount)} (${body.method || 'CASH'}) on extra bill ${b.billNumber} - ${b.customerName}`, user)
         return NextResponse.json(b)
+      }
+      if (body.action === 'add-charge') {
+        const r = await addExtraBillCharge(body, user)
+        await logAudit(
+          'EXTRA_BILL_CHARGE',
+          'ExtraBill',
+          r.bill.id,
+          `Added ₹${r.addedTotal} to extra bill ${r.bill.withGst ? r.bill.billNumber : '(estimate)'} - ${r.bill.customerName}; new total ₹${r.bill.grandTotal}${r.paidNow > 0 ? `, received ₹${r.paidNow}` : ''}`,
+          user
+        )
+        return NextResponse.json(r.bill)
       }
       if (body.action === 'cancel') {
         const admin = await verifyAdminAuth(req, body)

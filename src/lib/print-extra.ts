@@ -1,5 +1,6 @@
 import { formatDate, formatDateTime, formatINR } from '@/lib/hotel-utils'
 import { splitGst } from '@/lib/gst'
+import { BILL_CSS } from '@/lib/print-invoice'
 
 /**
  * Print layouts for extra bills and split (shared room) invoices.
@@ -127,36 +128,132 @@ ${d.note ? `<p class="muted" style="margin-top:10px">${esc(d.note)}</p>` : ''}
 </div></body></html>`
 }
 
+/**
+ * Extra bill, printed in the same layout as the main room bill: lodge header, invoice details on the
+ * left and customer on the right, the charges, subtotal, CGST / SGST, grand total and the payment history.
+ */
 export function printExtraBill(bill: any, settings: Record<string, string> = {}) {
-  const isGst = Number(bill.gstAmount || 0) > 0
-  printHtml(
-    invoiceHtml(
-      {
-        title: 'BILL',
-        isGst,
-        number: bill.billNumber,
-        date: bill.createdAt,
-        party: { name: bill.customerName, phone: bill.phone, address: bill.address, company: bill.company, gstin: bill.gstin },
-        meta: bill.roomNumber ? [['Room No', String(bill.roomNumber)]] : [],
-        lines: (bill.items || []).map((it: any) => ({ description: it.description, qty: it.qty, rate: it.rate, amount: it.amount })),
-        subtotal: bill.subtotal,
-        discount: bill.discount,
-        cgstPercent: bill.cgstPercent,
-        sgstPercent: bill.sgstPercent,
-        gstAmount: bill.gstAmount,
-        total: bill.grandTotal,
-        // Estimates double as a receipt; GST invoices show no paid amounts
-        footer: isGst
-          ? []
-          : [
-              ['Paid', formatINR(bill.paid || 0)],
-              ['Balance', formatINR(Math.max(0, bill.grandTotal - (bill.paid || 0)))],
-            ],
-        note: bill.status === 'CANCELLED' ? `CANCELLED${bill.cancelReason ? `: ${bill.cancelReason}` : ''}` : bill.notes || undefined,
-      },
-      settings
+  const hotelName = settings.hotelName || 'Ashirbad Lodge'
+  const hotelAddress = settings.hotelAddress || ''
+  const hotelPhone = settings.hotelPhone || ''
+  const hotelGstin = settings.hotelGstin || ''
+  const isGstCopy = Number(bill.gstAmount || 0) > 0
+  const gst = splitGst({ gstPercent: Number(bill.cgstPercent || 0) + Number(bill.sgstPercent || 0), cgstPercent: bill.cgstPercent, sgstPercent: bill.sgstPercent, actualGst: bill.gstAmount })
+  const discount = Number(bill.discount || 0)
+  const subtotal = Math.round((Number(bill.subtotal || 0) - discount) * 100) / 100
+  const cancelled = bill.status === 'CANCELLED'
+  const pays: any[] = (bill.payments || []).filter((p: any) => p.kind !== 'REFUND')
+  const refunds: any[] = (bill.payments || []).filter((p: any) => p.kind === 'REFUND')
+  const totalPaid = Math.round(pays.reduce((t, p) => t + Number(p.amount || 0), 0) * 100) / 100
+  const balance = cancelled ? 0 : Math.max(0, Math.round((Number(bill.grandTotal || 0) - Number(bill.paid || 0)) * 100) / 100)
+  const modeName: Record<string, string> = { CASH: 'Cash', UPI: 'UPI', CARD: 'Card', BANK: 'Bank' }
+
+  const itemRows = (bill.items || [])
+    .map(
+      (it: any) => `
+      <div class="row">
+        <span>${esc(it.description)}${Number(it.qty) !== 1 ? ` — ${it.qty} × ${formatINR(it.rate)}` : ''}${it.addedAt ? ` <span style="color:#6b7280;font-size:11px">(added ${formatDate(it.addedAt)})</span>` : ''}</span>
+        <span class="semi-bold">${formatINR(it.amount)}</span>
+      </div>`
     )
-  )
+    .join('')
+  const histRows = [...pays, ...refunds]
+    .map(
+      (p: any, i: number) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${formatDateTime(p.date)}</td>
+          <td>${p.kind === 'REFUND' ? 'Refund' : esc(p.note || 'Payment')}</td>
+          <td>${esc(modeName[p.method] || p.method)}</td>
+          <td class="num ${p.kind === 'REFUND' ? 'red' : ''}">${p.kind === 'REFUND' ? '−' : ''}${formatINR(Math.abs(Number(p.amount || 0)))}</td>
+        </tr>`
+    )
+    .join('')
+
+  printHtml(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${isGstCopy ? `Invoice ${esc(bill.billNumber)}` : 'Estimate'} - ${esc(hotelName)}</title>
+  <style>
+${BILL_CSS}  </style>
+</head>
+<body>
+  <div class="invoice-card">
+    <div class="text-center">
+      <div class="hotel-name">${esc(hotelName)}</div>
+      ${hotelAddress ? `<div class="hotel-sub">${esc(hotelAddress)}</div>` : ''}
+      ${hotelPhone ? `<div class="hotel-sub">Ph: ${esc(hotelPhone)}</div>` : ''}
+      ${isGstCopy && hotelGstin ? `<div class="hotel-sub semi-bold">GSTIN: ${esc(hotelGstin)}</div>` : ''}
+      <div class="badge">${isGstCopy ? 'TAX INVOICE (GST COPY)' : 'ESTIMATE'}</div>
+      ${cancelled ? `<div class="badge" style="background:#fef2f2;color:#b91c1c;margin-left:6px">CANCELLED</div>` : ''}
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="meta-grid">
+      <div class="meta-col">
+        ${isGstCopy ? `<div class="meta-row">Invoice No: <span class="val">${esc(bill.billNumber)}</span></div>` : ''}
+        <div class="meta-row">Date: <span class="val">${formatDateTime(bill.createdAt)}</span></div>
+        ${bill.roomNumber ? `<div class="meta-row">Room No: <span class="val">${esc(bill.roomNumber)}</span></div>` : ''}
+        <div class="meta-row">Bill Type: <span class="val">Extra Bill</span></div>
+      </div>
+      <div class="meta-col text-right">
+        <div class="meta-row">Guest: <span class="val">${esc(bill.customerName || 'Guest')}</span></div>
+        <div class="meta-row">Phone: <span class="val">${esc(bill.phone || 'N/A')}</span></div>
+        ${bill.address ? `<div class="meta-row">Address: <span class="val">${esc(bill.address)}</span></div>` : ''}
+        ${bill.company ? `<div class="meta-row">Company: <span class="val">${esc(bill.company)}</span></div>` : ''}
+        ${bill.gstin ? `<div class="meta-row">Company GSTIN: <span class="val">${esc(bill.gstin)}</span></div>` : ''}
+      </div>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="table-section">
+      ${itemRows}
+      ${discount > 0 ? `
+      <div class="row green">
+        <span>Discount</span>
+        <span class="semi-bold">-${formatINR(discount)}</span>
+      </div>` : ''}
+      <div class="row semi-bold">
+        <span>Subtotal</span>
+        <span>${formatINR(subtotal)}</span>
+      </div>
+      ${isGstCopy ? `
+      <div class="row">
+        <span>CGST (${gst.cgstPercent}%)</span>
+        <span class="semi-bold">${formatINR(gst.cgst)}</span>
+      </div>
+      <div class="row">
+        <span>SGST (${gst.sgstPercent}%)</span>
+        <span class="semi-bold">${formatINR(gst.sgst)}</span>
+      </div>` : ''}
+      <div class="row total">
+        <span>Grand Total</span>
+        <span class="green">${formatINR(bill.grandTotal)}</span>
+      </div>
+    </div>
+
+    <div class="hist-title">Payment History</div>
+    <table class="hist">
+      <thead><tr><th>#</th><th>Date</th><th>Payment</th><th>Mode</th><th class="num">Amount</th></tr></thead>
+      <tbody>${histRows || '<tr><td colspan="5" style="text-align:center;color:#6b7280">No payments recorded yet</td></tr>'}</tbody>
+      <tfoot>
+        <tr><td colspan="4">Total Paid</td><td class="num green">${formatINR(totalPaid)}</td></tr>
+        <tr><td colspan="4">${cancelled ? 'Status' : balance > 0.01 ? 'Balance Due' : 'Status'}</td><td class="num ${!cancelled && balance > 0.01 ? 'red' : 'green'}">${cancelled ? 'Cancelled' : balance > 0.01 ? formatINR(balance) : 'Fully Paid'}</td></tr>
+      </tfoot>
+    </table>
+    ${cancelled && bill.cancelReason ? `<p style="margin-top:10px;font-size:12px;color:#b91c1c">Cancelled: ${esc(bill.cancelReason)}</p>` : ''}
+    ${!cancelled && bill.notes ? `<p style="margin-top:10px;font-size:12px;color:#4b5563">${esc(bill.notes)}</p>` : ''}
+
+    <div class="footer-note">
+      ${isGstCopy ? '' : 'This is an estimate (no GST charged), not a tax invoice.<br>'}
+      Thank you for staying with us! Please visit again.
+    </div>
+  </div>
+</body>
+</html>`)
 }
 
 /** One part of a shared-room bill, printed as that guest's own invoice */

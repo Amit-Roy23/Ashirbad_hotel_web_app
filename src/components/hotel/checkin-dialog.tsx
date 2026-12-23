@@ -106,6 +106,8 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
   const [guestCount, setGuestCount] = useState('1')
   const [advance, setAdvance] = useState('')
   const [advanceMethod, setAdvanceMethod] = useState('CASH')
+  // Price per night agreed with the guest; follows the room's listed rate until changed
+  const [rateInput, setRateInput] = useState<{ roomId: string; value: string } | null>(null)
   const [isCorporate, setIsCorporate] = useState(false)
   const [notes, setNotes] = useState('')
   const [autoFilled, setAutoFilled] = useState(false)
@@ -129,6 +131,7 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
     setGuestCount('1')
     setAdvance('')
     setAdvanceMethod('CASH')
+    setRateInput(null)
     setIsCorporate(false)
     setNotes('')
     setAutoFilled(false)
@@ -142,6 +145,9 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
       .catch(() => {})
   }, [open, room, initialMode])
 
+  const rateText = room && rateInput?.roomId === room.id ? rateInput.value : String(room?.rate ?? '')
+  const ratePerNight = parseFloat(rateText) || 0
+  const rateChanged = !!room && Math.abs(ratePerNight - room.rate) > 0.001
   const effectiveCheckIn = bookingMode === 'BOOKING' ? checkInDate : todayStr()
   const nights = useMemo(() => {
     return calcNights(effectiveCheckIn, checkOut)
@@ -287,7 +293,9 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
       setError('Guest name is required')
       return
     }
-    const idCheck = validateGovId(idType, idNumber)
+    // ID is needed to check a guest in; an advance booking may skip it (taken on arrival)
+    const idOptional = bookingMode === 'BOOKING' && !idNumber.trim()
+    const idCheck = idOptional ? { valid: true, formatted: '', error: '' } : validateGovId(idType, idNumber)
     if (!idCheck.valid) {
       setError(idCheck.error || 'Valid Government ID proof is mandatory (Aadhaar / PAN / Passport)')
       return
@@ -304,6 +312,10 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
       setError(
         `Check-out cannot exceed ${formatDate(maxCheckOutDate)} because Room ${room.number} is reserved for ${upcomingBooking?.guest?.name || 'advance guest'}.`
       )
+      return
+    }
+    if (!(ratePerNight > 0)) {
+      setError('Enter the room price per night')
       return
     }
     const count = parseInt(guestCount)
@@ -328,7 +340,7 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
           roomId: room.id,
           phone: cleanPhone,
           name: name.trim(),
-          idProof: idCheck.formatted,
+          idProof: idCheck.formatted || undefined,
           company: company.trim() || undefined,
           gst: gst.trim() || undefined,
           address: address.trim() || undefined,
@@ -338,6 +350,7 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
           guestCount,
           advance: advance || '0',
           advanceMethod,
+          ratePerDay: ratePerNight,
           isCorporate,
           notes: notes.trim() || undefined,
           bookingType: isAdvance ? 'BOOKING' : 'CHECKIN',
@@ -558,11 +571,39 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
             </div>
           )}
 
+          {/* Room price: the listed rate, editable when a different price is agreed */}
+          {room && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border p-2">
+              <Label htmlFor="room-rate-night" className="text-xs font-semibold text-foreground">
+                Room Price / Night (₹)
+              </Label>
+              <Input
+                id="room-rate-night"
+                type="number"
+                min="1"
+                inputMode="decimal"
+                value={rateText}
+                onChange={(e) => setRateInput({ roomId: room.id, value: e.target.value })}
+                className="h-8 w-28 text-xs font-semibold"
+              />
+              {rateChanged ? (
+                <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                  Listed {formatINR(room.rate)} ·{' '}
+                  <button type="button" className="font-semibold underline" onClick={() => setRateInput(null)}>
+                    reset
+                  </button>
+                </span>
+              ) : (
+                <span className="text-[11px] text-muted-foreground">Listed rate — change it if a different price is agreed</span>
+              )}
+            </div>
+          )}
+
           {/* Live stay & automatic extension rule line */}
           <div className="rounded-md border border-slate-200 bg-slate-50/80 p-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
             <span className="font-semibold text-foreground">
               Check-out {formatDate(checkOut)}, {checkOutTime || '08:00'} · {nights} night{nights > 1 ? 's' : ''}
-              {room ? ` (${formatINR(room.rate * nights)})` : ''}.
+              {room ? ` (${formatINR(ratePerNight * nights)}${rateChanged ? ` @ ${formatINR(ratePerNight)}/night` : ''})` : ''}.
             </span>{' '}
             <span className="text-[11px] text-muted-foreground block mt-0.5">
               If the guest has not checked out by then, 1 extra day is added automatically every 24 hours.
@@ -687,15 +728,15 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
             </div>
           )}
 
-          {/* Government ID Proof (Mandatory) */}
+          {/* Government ID Proof (mandatory at check-in, optional for an advance booking) */}
           <div className="space-y-2 rounded-lg border bg-muted/30 p-2.5">
             <div className="flex items-center justify-between">
               <Label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                Govt. ID Proof <span className="text-destructive">*</span>
+                Govt. ID Proof {bookingMode !== 'BOOKING' && <span className="text-destructive">*</span>}
               </Label>
-              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                Mandatory
+              <span className={`text-[10px] font-semibold ${bookingMode === 'BOOKING' ? 'text-muted-foreground' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                {bookingMode === 'BOOKING' ? 'Optional for advance booking' : 'Mandatory'}
               </span>
             </div>
 
@@ -729,7 +770,7 @@ export function CheckinDialog({ open, onOpenChange, room, onSuccess, initialMode
                     }
                   }}
                   className="h-9 text-xs font-mono font-medium uppercase bg-background"
-                  required
+                  required={bookingMode !== 'BOOKING'}
                 />
               </div>
             </div>
