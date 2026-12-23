@@ -24,6 +24,7 @@ interface Item {
   qty: number
   rate: number
   amount: number
+  addedAt?: string
 }
 
 export interface ExtraBill {
@@ -70,6 +71,7 @@ export function ExtraBillsPanel({ refreshKey = 0, onDataChanged }: { refreshKey?
   const [creating, setCreating] = useState(false)
   const [paying, setPaying] = useState<ExtraBill | null>(null)
   const [viewing, setViewing] = useState<ExtraBill | null>(null)
+  const [charging, setCharging] = useState<ExtraBill | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -209,6 +211,11 @@ export function ExtraBillsPanel({ refreshKey = 0, onDataChanged }: { refreshKey?
                             <Wallet className="h-3 w-3" /> Collect
                           </Button>
                         )}
+                        {b.status === 'ACTIVE' && (
+                          <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" title="Add more charges to this bill" onClick={() => setCharging(b)}>
+                            <Plus className="h-3 w-3" /> Add
+                          </Button>
+                        )}
                         <Button size="icon" variant="outline" className="h-7 w-7" aria-label="Details and print" title="Details / print" onClick={() => setViewing(b)}>
                           <Printer className="h-3.5 w-3.5" />
                         </Button>
@@ -243,6 +250,17 @@ export function ExtraBillsPanel({ refreshKey = 0, onDataChanged }: { refreshKey?
           }}
         />
       )}
+      {charging && (
+        <ExtraChargeDialog
+          bill={charging}
+          onClose={() => setCharging(null)}
+          onSaved={(b) => {
+            setCharging(null)
+            changed()
+            setViewing(b)
+          }}
+        />
+      )}
       {viewing && (
         <Dialog open onOpenChange={(o) => !o && setViewing(null)}>
           <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
@@ -258,6 +276,7 @@ export function ExtraBillsPanel({ refreshKey = 0, onDataChanged }: { refreshKey?
                 <div key={i} className="flex justify-between gap-2">
                   <span>
                     {it.description} <span className="text-xs text-muted-foreground">× {it.qty} @ {formatINR(it.rate)}</span>
+                    {it.addedAt && <span className="ml-1 text-[10px] text-amber-700 dark:text-amber-400">added {formatDate(it.addedAt)}</span>}
                   </span>
                   <span>{formatINR(it.amount)}</span>
                 </div>
@@ -300,10 +319,20 @@ export function ExtraBillsPanel({ refreshKey = 0, onDataChanged }: { refreshKey?
                 <span className={viewing.balance > 0 ? 'text-red-600' : 'text-emerald-700'}>{formatINR(viewing.balance)}</span>
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button className="flex-1 gap-1 bg-emerald-600 text-white hover:bg-emerald-700" onClick={() => printExtraBill(viewing, settings)}>
                 <Printer className="h-4 w-4" /> Print {viewing.withGst ? 'GST copy' : 'estimate'}
               </Button>
+              {viewing.status === 'ACTIVE' && (
+                <Button variant="outline" className="gap-1" onClick={() => setCharging(viewing)}>
+                  <Plus className="h-4 w-4" /> Add Charge
+                </Button>
+              )}
+              {viewing.status === 'ACTIVE' && viewing.balance > 0 && (
+                <Button variant="outline" className="gap-1" onClick={() => setPaying(viewing)}>
+                  <Wallet className="h-4 w-4" /> Collect
+                </Button>
+              )}
               {viewing.status === 'ACTIVE' && (
                 <Button variant="outline" className="gap-1 text-red-600" onClick={() => cancel(viewing)}>
                   <Ban className="h-4 w-4" /> Cancel bill
@@ -640,6 +669,153 @@ function ExtraPaymentDialog({ bill, onClose, onSaved }: { bill: ExtraBill; onClo
         {error && <p className="text-sm text-red-600">{error}</p>}
         <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-700" disabled={saving} onClick={save}>
           {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save Payment
+        </Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * Add more charges to a bill already made. The new total uses the bill's own discount and GST rates;
+ * money taken now goes to Accounts today, the rest stays due on the bill.
+ */
+function ExtraChargeDialog({ bill, onClose, onSaved }: { bill: ExtraBill; onClose: () => void; onSaved: (b: ExtraBill) => void }) {
+  const [items, setItems] = useState([{ description: '', qty: '1', rate: '' }])
+  const [payNow, setPayNow] = useState('')
+  const [method, setMethod] = useState('CASH')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const added = r2(items.reduce((s, it) => s + (parseFloat(it.qty) || 0) * (parseFloat(it.rate) || 0), 0))
+  const subtotal = r2(bill.subtotal + added)
+  const taxable = r2(subtotal - bill.discount)
+  const gst = computeGst(taxable, bill.cgstPercent, bill.sgstPercent)
+  const newTotal = r2(taxable + gst.total)
+  const increase = r2(newTotal - bill.grandTotal)
+  const newBalance = r2(newTotal - bill.paid)
+  const pay = r2(Math.max(0, parseFloat(payNow) || 0))
+
+  async function save() {
+    const clean = items.filter((it) => it.description.trim() || parseFloat(it.rate) > 0)
+    if (clean.length === 0) return setError('Add at least one charge')
+    for (const [i, it] of clean.entries()) {
+      if (!it.description.trim()) return setError(`Charge ${i + 1}: enter what it is for`)
+      if (!(parseFloat(it.qty) > 0)) return setError(`Charge ${i + 1}: quantity must be more than 0`)
+      if (!(parseFloat(it.rate) > 0)) return setError(`Charge ${i + 1}: enter the amount`)
+    }
+    if (pay > newBalance + 0.01) return setError(`Only ${formatINR(newBalance)} will be due`)
+    setSaving(true)
+    setError('')
+    try {
+      const saved = await apiAs<ExtraBill>('/api/extra-bills', getCachedUser(), {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'add-charge',
+          id: bill.id,
+          items: clean.map((it) => ({ description: it.description.trim(), qty: parseFloat(it.qty), rate: parseFloat(it.rate) })),
+          [`pay${method[0]}${method.slice(1).toLowerCase()}`]: pay,
+        }),
+      })
+      const fresh = (await api<ExtraBill[]>(`/api/extra-bills?id=${encodeURIComponent(bill.id)}`))?.[0]
+      toast({
+        variant: 'success',
+        title: 'Charge added',
+        description: `${formatINR(increase)} added for ${bill.customerName}${pay > 0 ? `, ${formatINR(pay)} received (in Accounts today)` : ''}`,
+      })
+      onSaved(fresh || (saved as ExtraBill))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add Charge</DialogTitle>
+          <DialogDescription>
+            {bill.customerName} · {bill.withGst ? `Invoice ${bill.billNumber}` : 'Estimate'} · now {formatINR(bill.grandTotal)}
+            {bill.gstAmount > 0 ? ` · GST ${bill.cgstPercent + bill.sgstPercent}% added on the new charges` : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          {items.map((it, i) => (
+            <div key={i} className="grid grid-cols-[1fr_64px_96px_32px] items-end gap-2">
+              <div className="space-y-1">
+                {i === 0 && <Label className="text-xs">What for</Label>}
+                <Input placeholder="e.g. Extra laundry" value={it.description} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} />
+              </div>
+              <div className="space-y-1">
+                {i === 0 && <Label className="text-xs">Qty</Label>}
+                <Input type="number" min="0" value={it.qty} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))} />
+              </div>
+              <div className="space-y-1">
+                {i === 0 && <Label className="text-xs">Rate (₹)</Label>}
+                <Input type="number" min="0" value={it.rate} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, rate: e.target.value } : x)))} />
+              </div>
+              <Button variant="ghost" size="icon" className="h-8 w-8 text-red-500" aria-label="Remove charge" disabled={items.length === 1} onClick={() => setItems(items.filter((_, j) => j !== i))}>
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
+          ))}
+          <Button variant="outline" size="sm" className="gap-1" onClick={() => setItems([...items, { description: '', qty: '1', rate: '' }])}>
+            <Plus className="h-3.5 w-3.5" /> Another charge
+          </Button>
+        </div>
+        <div className="space-y-1 rounded-lg bg-muted p-3 text-sm">
+          <div className="flex justify-between">
+            <span>Bill total now</span>
+            <span>{formatINR(bill.grandTotal)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>Added{gst.total > 0 ? ' (with GST)' : ''}</span>
+            <span>+ {formatINR(increase)}</span>
+          </div>
+          <div className="flex justify-between border-t pt-1 font-bold">
+            <span>New bill total</span>
+            <span>{formatINR(newTotal)}</span>
+          </div>
+          <div className="flex justify-between text-muted-foreground">
+            <span>Already paid</span>
+            <span>{formatINR(bill.paid)}</span>
+          </div>
+          <div className={`flex justify-between font-semibold ${newBalance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+            <span>Due after this</span>
+            <span>{formatINR(Math.max(0, r2(newBalance - pay)))}</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="xc-pay">Received now (₹)</Label>
+            <Input id="xc-pay" type="number" min="0" placeholder="0" value={payNow} onChange={(e) => setPayNow(e.target.value)} />
+            {newBalance > 0 && (
+              <button type="button" className="text-xs font-semibold text-emerald-700 underline" onClick={() => setPayNow(String(newBalance))}>
+                Full {formatINR(newBalance)}
+              </button>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label>Mode</Label>
+            <Select value={method} onValueChange={setMethod}>
+              <SelectTrigger className="w-full" aria-label="Payment mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODES.map(([v, l]) => (
+                  <SelectItem key={v} value={v}>
+                    {l}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">Money received now shows in Accounts today. Anything not received stays due on this bill.</p>
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        <Button className="w-full bg-emerald-600 text-white hover:bg-emerald-700" disabled={saving || added <= 0} onClick={save}>
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />} Add {added > 0 ? formatINR(increase) : 'Charge'}
         </Button>
       </DialogContent>
     </Dialog>

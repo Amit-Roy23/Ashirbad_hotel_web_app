@@ -35,12 +35,13 @@ import { runWithAdminPin } from '@/lib/admin-pin'
 import { toast } from '@/hooks/use-toast'
 import { PaymentStatusBadge } from './status-badge'
 import { TableControls, SortableTh, useSort, usePagination } from './table-controls'
-import { api, apiAs, formatINR, formatDate, formatDateTime, exportCSV, printTableReport, totalReceived, balanceDue, todayStr, addDays, getRoomOperationalState, matchesSearch, bookingPaymentStatus } from '@/lib/hotel-utils'
+import { api, apiAs, formatINR, formatDate, formatDateTime, exportCSV, printTableReport, totalReceived, balanceDue, todayStr, addDays, getRoomOperationalState, matchesSearch, bookingPaymentStatus, formatGovIdDisplay } from '@/lib/hotel-utils'
 import { calcNights, nextAutoExtensionAt, istDateStr } from '@/lib/stay'
 import { Loader2, UserPlus, LogIn, CalendarClock, XCircle, ArrowLeftRight, Wallet, Pencil, Save, Trash2, AlertTriangle, Clock, ShieldAlert, History, Eye, Phone, Info } from 'lucide-react'
 import { AdminDeleteDialog } from './admin-delete-dialog'
 import { welcomeFromBooking } from '@/lib/welcome'
 import { getCachedUser } from './user-context'
+import { checkInBooking } from '@/lib/id-prompt'
 
 interface Guest {
   id: string
@@ -50,6 +51,7 @@ interface Guest {
   gst?: string | null
   email?: string | null
   address?: string | null
+  idProof?: string | null
 }
 
 interface Room {
@@ -288,12 +290,16 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
     setBusyId(booking.id + act)
     try {
       // Check-in of a guest with dues from earlier stays asks for the Admin PIN and retries
-      const res = await runWithAdminPin((adminPin) =>
-        apiAs('/api/bookings', getCachedUser(), {
-          method: 'PATCH',
-          body: JSON.stringify({ id: booking.id, action: act, ...extra, ...(adminPin ? { adminPin } : {}) }),
-        })
-      )
+      // (a booking made without ID asks for the guest's ID first)
+      const res =
+        act === 'checkin'
+          ? await checkInBooking(booking.id, getCachedUser())
+          : await runWithAdminPin((adminPin) =>
+              apiAs('/api/bookings', getCachedUser(), {
+                method: 'PATCH',
+                body: JSON.stringify({ id: booking.id, action: act, ...extra, ...(adminPin ? { adminPin } : {}) }),
+              })
+            )
       if (res === null) return
       await load()
       onDataChanged()
@@ -1149,6 +1155,7 @@ export function BookingsTab({ refreshKey, onDataChanged, initialFilter }: TabPro
                   {viewDetailsBooking.guest?.gst && (
                     <div>GST: <span className="font-medium text-foreground">{viewDetailsBooking.guest.gst}</span></div>
                   )}
+                  <div className="col-span-2">ID Proof: {viewDetailsBooking.guest?.idProof ? <span className="font-medium text-foreground">{formatGovIdDisplay(viewDetailsBooking.guest.idProof)}</span> : <span className="font-medium text-amber-700 dark:text-amber-400">Not taken yet{viewDetailsBooking.status === 'BOOKED' ? ' — will be asked at check-in' : ''}</span>}</div>
                   {viewDetailsBooking.guest?.email && (
                     <div>Email: <span className="font-medium text-foreground">{viewDetailsBooking.guest.email}</span></div>
                   )}
